@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# run.sh LANE   (LANE = riscv64-nemu | riscv64-nemu-cfi)
+# run.sh LANE   (LANE = riscv64-nemu | riscv64-nemu-cfi |
+#                      riscv64-nemu-cfi-zicfiss | riscv64-nemu-cfi-zicfilp)
 #
 # Runs a deployed riscv64-nemu image under XiangShan NEMU and publishes the
 # stamp: the absorbed venue package (scripts/riscv64_nemu/venue/run.sh) boots
@@ -8,10 +9,11 @@ set -euo pipefail
 # markers, and the driver carves them out of boot.log into runs/<ts>/.  This
 # wrapper owns the lane lock, the preflights, the process supervision, the
 # completeness gate and the stamp collection - no venue mechanism is
-# re-implemented here.  The CFI variant boots the workspace NEMU-cfi
-# interpreter (env.sh NEMU_CFI_*) and publishes under results/riscv64-nemu-cfi/;
-# its tree is lane-keyed, so the plain lane's newest-stamp selection can never
-# read an armed run.
+# re-implemented here.  A zicfiss-carrying condition boots the workspace NEMU-cfi
+# interpreter (env.sh NEMU_CFI_*); the zicfilp-only condition boots the plain
+# interpreter (a guarded probe).  Every condition publishes under its own
+# results/<lane>/ tree, lane-keyed, so the plain lane's newest-stamp selection
+# can never read another condition's run.
 #
 # Publish policy (the repository's family rule): a timeout (rc 124, either the
 # lane watchdog or the venue's own boot-timeout diagnosis) publishes
@@ -39,11 +41,11 @@ set -euo pipefail
 # deployed one (the deploy meta's image sha is re-verified below).
 
 case "${1:-}" in
-  riscv64-nemu|riscv64-nemu-cfi) ;;
-  *) echo "usage: $0 riscv64-nemu|riscv64-nemu-cfi" >&2; exit 2 ;;
+  riscv64-nemu|riscv64-nemu-cfi|riscv64-nemu-cfi-zicfiss|riscv64-nemu-cfi-zicfilp) ;;
+  *) echo "usage: $0 riscv64-nemu|riscv64-nemu-cfi|riscv64-nemu-cfi-zicfiss|riscv64-nemu-cfi-zicfilp" >&2; exit 2 ;;
 esac
 if [ $# -ne 1 ]; then
-  echo "usage: $0 riscv64-nemu|riscv64-nemu-cfi" >&2
+  echo "usage: $0 riscv64-nemu|riscv64-nemu-cfi|riscv64-nemu-cfi-zicfiss|riscv64-nemu-cfi-zicfilp" >&2
   exit 2
 fi
 LANE=$1
@@ -55,14 +57,28 @@ cd "$ROOT"
 
 die() { echo "riscv64_nemu/run ($LANE): $*" >&2; exit 1; }
 
-# The variant's bench class flag must accompany its lane name: the stamp's
-# flag line is what keeps the armed run distinguishable from the plain one.
+# The condition's bench class flag must accompany its lane name: the stamp's
+# flag line is what keeps an armed run distinguishable from the plain one.
 case "$LANE" in
-  riscv64-nemu)     EXPECT_FLAG="" ;;
-  riscv64-nemu-cfi) EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64-nemu)             EXPECT_FLAG="" ;;
+  riscv64-nemu-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64-nemu-cfi-zicfiss) EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64-nemu-cfi-zicfilp) EXPECT_FLAG="" ;;
 esac
 [ "${ENABLE_FLAG:-}" = "$EXPECT_FLAG" ] ||
-  die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=riscv64-nemu enable_riscv64_cfi=yes run selects the variant)"
+  die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=riscv64-nemu enable_riscv64_cfi=<zicfiss|zicfilp|both> run selects a condition variant)"
+
+# The platform advertisement carrier must match the lane too: the Makefile
+# composes CFI_EXTENSIONS from the same valued flag, so a mismatch means the
+# lane wiring changed without this script.
+case "$LANE" in
+  riscv64-nemu)             want_ext="" ;;
+  riscv64-nemu-cfi)         want_ext="zicfiss,zicfilp" ;;
+  riscv64-nemu-cfi-zicfiss) want_ext="zicfiss" ;;
+  riscv64-nemu-cfi-zicfilp) want_ext="zicfilp" ;;
+esac
+[ "${CFI_EXTENSIONS:-}" = "$want_ext" ] ||
+  die "CFI_EXTENSIONS='${CFI_EXTENSIONS:-}' does not match lane $LANE (expected '$want_ext')"
 
 # LANE_RUN_TIMEOUT reaches this script from the environment (env.sh's default
 # or the Makefile's forward) and is evaluated as a bash arithmetic expression
@@ -91,7 +107,15 @@ LOG="$LANE_DIR/run.log"
 # venue re-sources env.sh, whose `:=` defaults then preserve them.
 case "$NEMU_DIR" in /*) ;; *) NEMU_DIR="$ROOT/$NEMU_DIR" ;; esac
 case "$NEMU_BIN" in /*) ;; *) NEMU_BIN="$ROOT/$NEMU_BIN" ;; esac
-if [ "$LANE" = riscv64-nemu ]; then
+# The interpreter pairing follows the condition (mirror of prepare.sh): a
+# condition containing zicfiss boots the CFI-verified interpreter; any other
+# condition boots the PLAIN pinned interpreter (the zicfilp-only pairing is a
+# guarded probe - the deploy recorded the interpreter it paired).
+case "${CFI_EXTENSIONS:-}" in
+  *zicfiss*) CFI_ARMED=1 ;;
+  *)         CFI_ARMED=0 ;;
+esac
+if [ "$CFI_ARMED" = 0 ]; then
   NEMU_PIN="$NEMU_COMMIT"
 else
   case "$NEMU_CFI_DIR" in /*) ;; *) NEMU_CFI_DIR="$ROOT/$NEMU_CFI_DIR" ;; esac
@@ -220,7 +244,7 @@ cleanup() {
       cp -f "$RUN_DIR/meta.json" "$DEST/"
       cp -f "$OUT/meta.json" "$DEST/meta.deploy.json"
     fi
-    ENABLE_FLAG="${ENABLE_FLAG:-}" RUN_STATUS="$rc" \
+    ENABLE_FLAG="${ENABLE_FLAG:-}" CFI_EXTENSIONS="${CFI_EXTENSIONS:-}" RUN_STATUS="$rc" \
       bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt"
     nemu_bin_path=$(realpath "$NEMU_BIN" 2>/dev/null || printf '%s\n' "$NEMU_BIN")
     {

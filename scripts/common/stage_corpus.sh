@@ -32,15 +32,23 @@ set -euo pipefail
 #   riscv64          ARCH=riscv64      token riscv64
 #   riscv64-nemu     ARCH=riscv64      token riscv64
 #   riscv64-cfi          ARCH=riscv64  token riscv64  (enable_riscv64_cfi;
-#                        the GCC 16 toolchain + the bench CFI build class)
+#                        the GCC 16 toolchain + the bench CFI build class - the
+#                        "both" condition)
 #   riscv64-nemu-cfi     ARCH=riscv64  token riscv64  (enable_riscv64_cfi)
+#   riscv64-cfi-zicfiss / riscv64-nemu-cfi-zicfiss
+#                        ARCH=riscv64  token riscv64  (enable_riscv64_cfi) - the
+#                        armed-class zicfiss-only condition
+#   riscv64-cfi-zicfilp / riscv64-nemu-cfi-zicfilp
+#                        ARCH=riscv64  token riscv64  (NO flag) - the plain
+#                        class (gcc-13); no LP-enabled bench class exists yet
 #   cheri_riscv64    ARCH=cheri_riscv64 token cheri_riscv64  (enable_riscv64_cheri)
 #   aarch64-morello  ARCH=aarch64      token aarch64-morello (enable_aarch64_morello)
 # --enable-flag is accepted only as exactly `enable_aarch64_morello` for the
-# aarch64-morello lane or `enable_riscv64_cfi` for the two CFI variants, and
-# an empty value is a usage error (never `none`).  The flag rides the corpus
-# invocation's ENVIRONMENT because the runner's child makes take no
-# command-line flags.
+# aarch64-morello lane or `enable_riscv64_cfi` for the armed riscv64 conditions
+# (zicfiss/both); the zicfilp-only conditions take the absent flag (the `none`
+# arm - never an empty `--enable-flag` value, which is a usage error).  The
+# flag rides the corpus invocation's ENVIRONMENT because the runner's child
+# makes take no command-line flags.
 
 di() { echo "stage_corpus: $*" >&2; }
 
@@ -71,9 +79,9 @@ if [ -z "$LANE" ] || [ -z "$OUT_DIR" ]; then
 fi
 
 case "$LANE" in
-  riscv64|riscv64-nemu|riscv64-cfi|riscv64-nemu-cfi|cheri_riscv64|aarch64-morello) ;;
+  riscv64|riscv64-nemu|riscv64-cfi|riscv64-nemu-cfi|riscv64-cfi-zicfiss|riscv64-nemu-cfi-zicfiss|riscv64-cfi-zicfilp|riscv64-nemu-cfi-zicfilp|cheri_riscv64|aarch64-morello) ;;
   *)
-    di "unknown lane '$LANE' (expected riscv64 | riscv64-nemu | riscv64-cfi | riscv64-nemu-cfi | cheri_riscv64 | aarch64-morello)"
+    di "unknown lane '$LANE' (expected riscv64 | riscv64-nemu | riscv64-cfi | riscv64-cfi-zicfiss | riscv64-cfi-zicfilp | riscv64-nemu-cfi | riscv64-nemu-cfi-zicfiss | riscv64-nemu-cfi-zicfilp | cheri_riscv64 | aarch64-morello)"
     exit 2
     ;;
 esac
@@ -81,8 +89,9 @@ case "${ENABLE_FLAG_ARG:-none}:$LANE" in
   none:*) ;;
   enable_aarch64_morello:aarch64-morello) ;;
   enable_riscv64_cfi:riscv64-cfi|enable_riscv64_cfi:riscv64-nemu-cfi) ;;
+  enable_riscv64_cfi:riscv64-cfi-zicfiss|enable_riscv64_cfi:riscv64-nemu-cfi-zicfiss) ;;
   *)
-    di "--enable-flag is accepted only as '--enable-flag enable_aarch64_morello' for aarch64-morello, or '--enable-flag enable_riscv64_cfi' for riscv64-cfi | riscv64-nemu-cfi"
+    di "--enable-flag is accepted only as '--enable-flag enable_aarch64_morello' for aarch64-morello, or '--enable-flag enable_riscv64_cfi' for an armed riscv64 condition (riscv64-cfi | riscv64-cfi-zicfiss | riscv64-nemu-cfi | riscv64-nemu-cfi-zicfiss)"
     exit 2
     ;;
 esac
@@ -180,7 +189,16 @@ ASM=""
 OBJDUMP=""
 VER_CXX=""      # the bare compiler path, for the manifest's version line
 SHIM_PREFIX=""
+# The zicfilp-only conditions run the PLAIN (gcc-13) corpus - no LP-enabled
+# bench class exists yet - so they share the plain lanes' toolchain arm; the
+# armed conditions (zicfiss/both) share the CFI-class arm.  Normalize the lane
+# to its toolchain family before the toolchain case.
 case "$LANE" in
+  riscv64-cfi-zicfilp|riscv64-nemu-cfi-zicfilp) TOOLCHAIN_LANE=riscv64 ;;
+  riscv64-cfi-zicfiss|riscv64-nemu-cfi-zicfiss) TOOLCHAIN_LANE=riscv64-cfi ;;
+  *) TOOLCHAIN_LANE=$LANE ;;
+esac
+case "$TOOLCHAIN_LANE" in
   riscv64)
     BENCH_ARCH=riscv64; TOKEN=riscv64; LANE_FLAG=""
     CXX=$RISCV64_CXX; ASM=$RISCV64_AS; OBJDUMP=$RISCV64_OBJDUMP
@@ -196,10 +214,10 @@ case "$LANE" in
     SHIM_PREFIX="${RISCV64_OBJDUMP%-objdump}"
     ;;
   riscv64-cfi|riscv64-nemu-cfi)
-    # The armed variants: the bench's CFI build class.  The bench ARCH and skip
-    # token stay riscv64 - the class builds lib/riscv64/ and the registry rows
-    # are riscv64's - so only the toolchain and the class flag move.  GCC 16
-    # emits lpad/sspush/sspopchk (gcc-13 has no Zicfilp/Zicfiss); the prefix
+    # The armed conditions: the bench's CFI build class.  The bench ARCH and
+    # skip token stay riscv64 - the class builds lib/riscv64/ and the registry
+    # rows are riscv64's - so only the toolchain and the class flag move.  GCC
+    # 16 emits lpad/sspush/sspopchk (gcc-13 has no Zicfilp/Zicfiss); the prefix
     # ends in `-`, so g++/as/objdump append to it directly.
     case "$RISCV64_GNU_PREFIX" in /*) ;; *) RISCV64_GNU_PREFIX="$ROOT/$RISCV64_GNU_PREFIX" ;; esac
     [ -x "${RISCV64_GNU_PREFIX}gcc" ] ||

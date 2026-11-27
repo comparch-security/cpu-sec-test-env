@@ -7,6 +7,9 @@
 #   - writes the guest-truth test/sys_info.txt (guest uname -a + cpuinfo +
 #     the pin/dpkg lines of the staged versions.host.txt, never its
 #     host-uname line) so results.dat records the guest venue, not the host;
+#   - runs the LP-readiness probe (lane riscv64-cfi-zicfilp only) if the share
+#     carries one, bounded by `timeout 30` so a kernel hang on the CFI prctl
+#     costs 30 seconds, not the lane - the corpus still runs and publishes;
 #   - runs ./run-test no-make corpus exhausted-run from /bench (the corpus is
 #     prebuilt and corpus-keyed; the scheduler must not try to make in the
 #     guest, and corpus mode is what selects test/<program>__<key>);
@@ -62,6 +65,18 @@ mount -t 9p -o trans=virtio,version=9p2000.L,cache=none "$SHARE_TAG" "$SHARE_MNT
   echo "Pins and host packages (versions.host.txt, host-uname dropped):"
   grep -v '^host-uname:' "$BENCH/versions.host.txt"
 } > "$BENCH/test/sys_info.txt"
+
+# LP-readiness probe (lane riscv64-cfi-zicfilp only): run.sh plants it on the
+# share only for that lane, so this hook is inert everywhere else.  The bound
+# matters - a kernel hang on the CFI prctl must cost 30 s, not the lane: the
+# corpus still runs and publishes, and `lpprobe-exit: 124` IS the hang evidence.
+set +e
+if [ -x /host/lpprobe ]; then
+  timeout 30 /host/lpprobe > /host/lpprobe.out 2>&1
+  echo "lpprobe-exit: $?" >> /host/lpprobe.out
+  cat /host/lpprobe.out
+fi
+set -e
 
 cd "$BENCH"
 set +e

@@ -196,16 +196,19 @@ AARCH64_AS=aarch64-linux-gnu-as
 AARCH64_OBJDUMP=aarch64-linux-gnu-objdump
 AARCH64_SYSROOT=/usr/aarch64-linux-gnu
 
-# ---- GCC 16.1.0 riscv64 toolchain (the kernel CC and the CFI variants) ----
+# ---- GCC 16.1.0 riscv64 toolchain (kernel CC, armed-class corpus, LP probe) ----
 # Installed by the workspace's riscv-gnu-toolchain build; the prefix ENDS in
 # `-` (append `gcc`/`g++`/`as`/`objdump` directly, never another dash).  Like
 # NEMU_DIR/NEMU_BIN it defaults to a REPO-RELATIVE sibling and is resolved
 # against the repository root by its consumers (a pre-set absolute value
-# wins).  Load-bearing for exactly two things: the guest kernel CC (the
-# CONFIG_RISCV_USER_CFI Kconfig gate is a cc-option probe that gcc-13 fails,
-# so the symbol silently vanishes) and the CFI variant corpus toolchain
-# (gcc-13 emits no lpad/sspush).  The RISCV64_CXX/CC/AS/OBJDUMP pins above
-# stay the lane default: busybox and the plain lanes' corpus do not move.
+# wins).  Load-bearing for three things: the guest kernel CC (the
+# CONFIG_RISCV_USER_CFI Kconfig gate is a cc-option probe that gcc-13 fails, so
+# the symbol silently vanishes); the ARMED-class corpus toolchain (the zicfiss
+# and both conditions - gcc-13 emits no lpad/sspush); and the LP-readiness probe
+# (measured under the toolchain the bench successor's LP class will use).  The
+# zicfilp-only conditions run the PLAIN corpus and stay on the apt gcc-13 pins,
+# so the RISCV64_CXX/CC/AS/OBJDUMP pins above remain the lane default: busybox
+# and the plain-class corpus do not move.
 : "${RISCV64_GNU_PREFIX:=../riscv/bin/riscv64-unknown-linux-gnu-}"
 
 # ---- qemu pins ----
@@ -241,15 +244,19 @@ QEMU_AARCH64=qemu-aarch64
 # illegal-instruction in the guest's own libc.  rva23u64 is the whitelisted
 # fallback if the guest kernel mishandles an S-mode extension of rva23s64.
 QEMU_CPU_RISCV64=rva23s64
-# The CFI variant's CPU request (lane riscv64-cfi only).  RVA23 does not
-# include the CFI extensions, so the base profile advertises neither; they are
-# opt-in CPU properties, measured 2026-11-17: `-M virt -cpu rva23s64
+# The CFI condition lanes' CPU request BASE (riscv64-cfi and its condition
+# variants riscv64-cfi-zicfiss / riscv64-cfi-zicfilp).  RVA23 does not include
+# the CFI extensions, so the base profile advertises neither; they are opt-in
+# CPU properties, measured 2026-11-17: `-M virt -cpu rva23s64
 # -machine dumpdtb=...` emits a guest DT with zero zicfiss/zicfilp hits, while
-# this property form advertises both (2 hits).  Without the advertisement the
-# kernel and OpenSBI are blind to CFI and every armed record dies at the
-# self-arm blob's fail path (exit 20).  The plain lane's pin above is
+# the property form advertises them.  Without the advertisement the kernel and
+# OpenSBI are blind to CFI and every armed record dies at the self-arm blob's
+# fail path (exit 20).  The condition's extension list rides CFI_EXTENSIONS
+# (composed by the Makefile from the valued flag); the lane scripts append one
+# `,<token>=on` per token in carrier order, so the both condition reproduces the
+# former both-form request byte-for-byte.  The plain lane's pin above is
 # unchanged.
-QEMU_CPU_RISCV64_CFI=rva23s64,zicfiss=on,zicfilp=on
+QEMU_CPU_RISCV64_CFI_BASE=rva23s64
 # The mte lane's CPU request: "max" is the venue's default model PLUS PAuth,
 # pinned explicitly so the lane's claim is legible.  max is NOT the default:
 # the unset default's HWCAP is byte-identical to QEMU_CPU=max,pauth=off
@@ -307,8 +314,10 @@ QEMU_MEM_RISCV64=256
 # (both qemu lanes: the CPU pin; both NEMU lanes: the venue's dtc interposer).
 # An advertising DT plus an interpreter without the ssp CSR is a boot panic
 # (measured 2026-11-17, plain riscv64-nemu on the NEMU master pin), which is why
-# both advertisements - QEMU_CPU_RISCV64_CFI and the venue interposer - are
-# scoped to the CFI variant lanes.
+# both advertisements - the qemu CPU request (the CFI_BASE pin plus one
+# `,<token>=on` per condition extension) and the venue interposer - are scoped
+# to the condition lanes.  A zicfilp-only advertisement's interpreter pairing is
+# the venue's guarded probe: it boots and reports either way.
 KERNEL_VERSION=7.3.4
 KERNEL_URL=https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.4.tar.xz
 KERNEL_SHA256=b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f
@@ -354,7 +363,7 @@ export AARCH64_CXX AARCH64_CC AARCH64_AS AARCH64_OBJDUMP AARCH64_SYSROOT
 # QEMU_PIN_VERSION is deliberately absent: exporting it would be harmless only
 # until qemu-user grew a matching variable, and the version pin is a
 # prepare.sh-only consumer.
-export QEMU_SYSTEM_RISCV64 QEMU_AARCH64 QEMU_CPU_RISCV64 QEMU_CPU_RISCV64_CFI
+export QEMU_SYSTEM_RISCV64 QEMU_AARCH64 QEMU_CPU_RISCV64 QEMU_CPU_RISCV64_CFI_BASE
 export QEMU_CPU_AARCH64_MTE QEMU_CPU_AARCH64_PA QEMU_CPU_AARCH64_BTI
 export QEMU_BIOS_RISCV64 QEMU_MACH_RISCV64 QEMU_MEM_RISCV64
 export KERNEL_VERSION KERNEL_URL KERNEL_SHA256

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# build_image.sh LANE   (LANE = riscv64 | riscv64-cfi)
+# build_image.sh LANE   (LANE = riscv64 | riscv64-cfi | riscv64-cfi-zicfiss |
+#                              riscv64-cfi-zicfilp)
 #
 # Deploys a riscv64 system lane's bootable image:
 #   1. lane advisory lock + EXIT trap (make -C benchmark clean + submodule-
@@ -9,17 +10,19 @@ set -euo pipefail
 #   2. stages the corpus with scripts/common/stage_corpus.sh (the tracked
 #      registry verbatim + the runner's corpus-keyed units + the registry's
 #      side files + the declared support files + the verified manifest);
-#      the CFI variant (riscv64-cfi) stages through the bench's CFI build
-#      class - --enable-flag enable_riscv64_cfi - and builds with the GCC 16
-#      toolchain, which covers EVERY consumer below (shim, scheduler build,
-#      crt1.o baseline, glibc closure);
+#      the ARMED conditions (riscv64-cfi / riscv64-cfi-zicfiss) stage through
+#      the bench's CFI build class - --enable-flag enable_riscv64_cfi - and
+#      build with the GCC 16 toolchain, which covers EVERY consumer below
+#      (shim, scheduler build, crt1.o baseline, glibc closure); the zicfilp
+#      condition runs the PLAIN gcc-13 corpus and derives its toolchain from
+#      the same lane case (CORPUS_TOOLCHAIN);
 #   3. cross-builds the scheduler (run-test) and lib/common/libcfi.so with
 #      `make -B` (GNU make does not rebuild on variable changes alone), always
 #      with the bench's ARCH=riscv64 token;
 #   4. asserts the pinned -cpu model's RVA23 profile (rva23s64/rva23u64 - the
 #      toolchain's glibc baseline is RVA23U64) and that every staged ELF's
 #      Tag_RISCV_arch extensions fit the toolchain's own crt1.o baseline (plus,
-#      for the CFI variant only, the class allowlist zicfilp/zicfiss/zimop,
+#      for the armed class only, the allowlist zicfilp/zicfiss/zimop,
 #      which every class-built ELF carries and the baseline does not) - an
 #      illegal-instruction inside the guest is undiagnosable after the fact;
 #   5. stages the rootfs: /init (guest/init), static busybox + applet links,
@@ -39,11 +42,11 @@ set -euo pipefail
 # busybox-root under build/riscv64/ are READ-ONLY inputs for it.
 
 case "${1:-}" in
-  riscv64|riscv64-cfi) ;;
-  *) echo "usage: $0 riscv64|riscv64-cfi" >&2; exit 2 ;;
+  riscv64|riscv64-cfi|riscv64-cfi-zicfiss|riscv64-cfi-zicfilp) ;;
+  *) echo "usage: $0 riscv64|riscv64-cfi|riscv64-cfi-zicfiss|riscv64-cfi-zicfilp" >&2; exit 2 ;;
 esac
 if [ $# -ne 1 ]; then
-  echo "usage: $0 riscv64|riscv64-cfi" >&2
+  echo "usage: $0 riscv64|riscv64-cfi|riscv64-cfi-zicfiss|riscv64-cfi-zicfilp" >&2
   exit 2
 fi
 LANE=$1
@@ -55,23 +58,45 @@ cd "$ROOT"
 
 die() { echo "riscv64/build_image ($LANE): $*" >&2; exit 1; }
 
-# ---- variant selection ----
-# The variant is selected by its lane name and its bench class flag must
+# ---- condition selection ----
+# The condition is selected by its lane name and its bench class flag must
 # accompany it: an unarmed gcc-13 duplicate must not pass as a "cfi" deploy.
 case "$LANE" in
-  riscv64)     EXPECT_FLAG="" ;;
-  riscv64-cfi) EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64)             EXPECT_FLAG="" ;;
+  riscv64-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64-cfi-zicfiss) EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64-cfi-zicfilp) EXPECT_FLAG="" ;;
 esac
 [ "${ENABLE_FLAG:-}" = "$EXPECT_FLAG" ] ||
-  die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=${LANE%-cfi} enable_riscv64_cfi=yes deploy selects the variant)"
+  die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=${LANE%%-cfi*} enable_riscv64_cfi=<zicfiss|zicfilp|both> deploy selects a condition variant)"
 
-# The variant builds with the GCC 16 pin, set ONCE here so every consumer
-# below inherits it: the shim call, the scheduler/libcfi cross build, the
-# crt1.o baseline and the glibc NEEDED/PT_INTERP closure.  The corpus links
-# against the GCC 16 sysroot's glibc, so staging gcc-13's older libc would
-# ship the wrong runtime to the guest.
+# The platform advertisement carrier must match the lane too: the Makefile
+# composes CFI_EXTENSIONS from the same valued flag, so a mismatch means the
+# lane wiring changed without this script.
+case "$LANE" in
+  riscv64)             want_ext="" ;;
+  riscv64-cfi)         want_ext="zicfiss,zicfilp" ;;
+  riscv64-cfi-zicfiss) want_ext="zicfiss" ;;
+  riscv64-cfi-zicfilp) want_ext="zicfilp" ;;
+esac
+[ "${CFI_EXTENSIONS:-}" = "$want_ext" ] ||
+  die "CFI_EXTENSIONS='${CFI_EXTENSIONS:-}' does not match lane $LANE (expected '$want_ext')"
+
+# The corpus toolchain per condition: the ARMED class (zicfiss and both) builds
+# with the GCC 16 pin (gcc-13 emits no lpad/sspush), set ONCE here so every
+# consumer below inherits it: the shim call, the scheduler/libcfi cross build,
+# the crt1.o baseline and the glibc NEEDED/PT_INTERP closure.  The zicfilp-only
+# condition runs the PLAIN gcc-13 corpus (the bench successor's LP-enabled class
+# does not exist yet), so its records compare to the plain lane's - D0's
+# identity requirement.
 SHARED="$ROOT/$BUILD_DIR/riscv64"
-if [ "$LANE" != riscv64 ]; then
+case "$LANE" in
+  riscv64)                         CORPUS_TOOLCHAIN=gcc13 ;;
+  riscv64-cfi|riscv64-cfi-zicfiss) CORPUS_TOOLCHAIN=gcc16 ;;
+  riscv64-cfi-zicfilp)             CORPUS_TOOLCHAIN=gcc13 ;;
+  *) die "lane '$LANE' has no corpus-toolchain case" ;;
+esac
+if [ "$CORPUS_TOOLCHAIN" = gcc16 ]; then
   case "$RISCV64_GNU_PREFIX" in /*) ;; *) RISCV64_GNU_PREFIX="$ROOT/$RISCV64_GNU_PREFIX" ;; esac
   [ -x "${RISCV64_GNU_PREFIX}gcc" ] ||
     die "CFI toolchain not found: ${RISCV64_GNU_PREFIX}gcc (RISCV64_GNU_PREFIX=$RISCV64_GNU_PREFIX) - install it or override RISCV64_GNU_PREFIX"
@@ -104,7 +129,7 @@ BUSYBOX_ROOT="$SHARED/busybox-root"
 # into the loader's own dir.  The loader itself always stays at its PT_INTERP
 # path /lib/ld-linux-riscv64-lp64d.so.1 - the absolute path the kernel opens
 # at execve.
-if [ "$LANE" = riscv64 ]; then
+if [ "$CORPUS_TOOLCHAIN" = gcc13 ]; then
   CLOSURE_DIR="$STAGE/lib"
   LOADER_SEARCH="/lib /usr/lib"
 else
@@ -157,8 +182,9 @@ trap cleanup EXIT
   die "$BUSYBOX_ROOT/bin/busybox missing - run make ARCH=riscv64 deploy first (scripts/riscv64/build_busybox.sh stages the shared busybox root)"
 
 # ---- corpus (tracked registry verbatim + keyed units + side/support files) ----
-# The CFI variant stages through the bench class flag; the staging orchestrator
-# keys its own scratch tree on the variant lane name.
+# The armed conditions stage through the bench class flag; the zicfilp-only
+# condition forwards none (plain class).  The staging orchestrator keys its own
+# scratch tree on the lane name.
 STAGE_ARGS=("$LANE" "$CORPUS")
 [ -z "$EXPECT_FLAG" ] || STAGE_ARGS+=(--enable-flag "$EXPECT_FLAG")
 bash "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}"
@@ -166,21 +192,33 @@ bash "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}"
 # close this script's copy now so no build child below inherits the lock.
 # Without an inherited lock fd 9 IS this script's lock and stays open to exit.
 if [ "$LOCK_INHERITED" = 1 ]; then exec 9>&-; fi
+if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+  # The zicfilp-only lane's corpus must be the plain gcc-13 build: an
+  # accidentally-armed corpus must not pass as plain (mirrors prepare.sh's GCC
+  # 16 assert for the armed lanes).  The staged manifest records the compiler
+  # version line, and the gcc-13 line names the riscv64-linux-gnu triple.
+  corpus_toolchain=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("toolchain") or "")' "$CORPUS/manifest.json") ||
+    die "cannot read $CORPUS/manifest.json"
+  case "$corpus_toolchain" in
+    *riscv64-linux-gnu*) ;;
+    *) die "the staged corpus was not built by the plain gcc-13 toolchain (manifest toolchain='$corpus_toolchain') - the zicfilp-only lane runs the plain class" ;;
+  esac
+fi
 
 # ---- scheduler + libcfi, cross-built with -B ----
-# ARCH is the bench token (riscv64) for both lanes, and MAKEFLAGS/MFLAGS are
-# cleared: the deploy's own enable_riscv64_cfi=yes would otherwise reach the
-# bench Makefile (which guards the class to ARCH=riscv64) and key
+# ARCH is the bench token (riscv64) for every condition, and MAKEFLAGS/MFLAGS
+# are cleared: the deploy's own enable_riscv64_cfi=<value> would otherwise
+# reach the bench Makefile (which guards the class to ARCH=riscv64) and key
 # lib/riscv64-cfi/ (no such sources).
 SHIM_DIR="$BUILDD/shim"
-if [ "$LANE" = riscv64 ]; then
+if [ "$CORPUS_TOOLCHAIN" = gcc13 ]; then
   SHIM_ARG="${RISCV64_CROSS%-}"
 else
   SHIM_ARG="$RISCV64_OBJDUMP"   # shim.sh takes an absolute TOOL PATH, not a prefix
 fi
 bash "$ROOT/scripts/common/shim.sh" "$SHIM_ARG" "$SHIM_DIR"
 export PATH="$SHIM_DIR:$PATH"
-env -u MAKEFLAGS -u MFLAGS make -B -C "$ROOT/benchmark" run-test lib/common/libcfi.so \
+env -u MAKEFLAGS -u MFLAGS -u enable_riscv64_cfi make -B -C "$ROOT/benchmark" run-test lib/common/libcfi.so \
   ARCH=riscv64 CXX="$RISCV64_CXX" ASM="$RISCV64_AS" OBJDUMP="$RISCV64_OBJDUMP"
 
 # ---- stage the rootfs ----
@@ -197,7 +235,8 @@ install -m 0644 "$CORPUS/configure.json" "$STAGE/bench/configure.json"
 install -m 0755 "$ROOT/benchmark/lib/common/libcfi.so" \
                 "$STAGE/bench/lib/common/libcfi.so"
 cp -a "$CORPUS/test/." "$STAGE/bench/test/"
-bash "$ROOT/scripts/common/version_stamp.sh" "$LANE" "$STAGE/bench/versions.host.txt"
+CFI_EXTENSIONS="${CFI_EXTENSIONS:-}" ENABLE_FLAG="${ENABLE_FLAG:-}" \
+  bash "$ROOT/scripts/common/version_stamp.sh" "$LANE" "$STAGE/bench/versions.host.txt"
 
 # busybox + applet links
 cp -a "$BUSYBOX_ROOT/." "$STAGE/"
@@ -205,20 +244,34 @@ cp -a "$BUSYBOX_ROOT/." "$STAGE/"
 # ---- ISA gate: the effective CPU request's profile base is an RVA23 model;
 # every staged ELF's ISA extension set must fit the toolchain's own crt1.o
 # baseline (the linker unions input tags, so the baseline RVA23U64 tag of
-# crt1.o/libc.so.6 lands in every linked executable).  The CFI variant boots
-# the CFI property form; its properties add only Zicfilp/Zicfiss, so the
-# profile base is what the gate checks ----
-if [ "$LANE" = riscv64 ]; then CPU_REQ="$QEMU_CPU_RISCV64"; else CPU_REQ="$QEMU_CPU_RISCV64_CFI"; fi
+# crt1.o/libc.so.6 lands in every linked executable).  A condition lane boots
+# the CFI base pin plus one `,<token>=on` per advertisement token (the both
+# condition reproduces the former both-form request byte-for-byte); its
+# properties add only Zicfilp/Zicfiss, so the profile base is what the gate
+# checks ----
+if [ "$LANE" = riscv64 ]; then
+  CPU_REQ="$QEMU_CPU_RISCV64"
+else
+  CPU_REQ="$QEMU_CPU_RISCV64_CFI_BASE"
+  IFS=, read -r -a _exts <<< "${CFI_EXTENSIONS:-}"
+  for _tok in "${_exts[@]}"; do
+    case "$_tok" in
+      zicfiss|zicfilp) CPU_REQ="$CPU_REQ,$_tok=on" ;;
+      *) die "unknown CFI extension token '$_tok' in CFI_EXTENSIONS='${CFI_EXTENSIONS:-}'" ;;
+    esac
+  done
+fi
 CPU_BASE=${CPU_REQ%%,*}
 case "$CPU_BASE" in
   rva23s64|rva23u64) ;;
   *) die "CPU model $CPU_REQ (profile base $CPU_BASE) is not an RVA23 profile model - the pinned toolchain's glibc baseline is RVA23U64, so the -cpu pin must be rva23s64 (or the rva23u64 fallback)" ;;
 esac
-# The class's own ISA additions, scoped strictly to the variant: the GCC 16
-# toolchain's crt1.o baseline does not carry them, but every class-built ELF's
-# Tag_RISCV_arch does (measured).  Anything outside both sets still dies.
+# The armed class's own ISA additions: the GCC 16 toolchain's crt1.o baseline
+# does not carry them, but every class-built ELF's Tag_RISCV_arch does
+# (measured).  The plain-class conditions (gcc-13 corpus) need none.  Anything
+# outside both sets still dies.
 CLASS_EXTS=""
-[ "$LANE" = riscv64 ] || CLASS_EXTS=" zicfilp zicfiss zimop "
+if [ "$CORPUS_TOOLCHAIN" = gcc16 ]; then CLASS_EXTS=" zicfilp zicfiss zimop "; fi
 CRT1=$("$RISCV64_CC" -print-file-name=crt1.o)
 [ -f "$CRT1" ] || die "cannot resolve crt1.o via $RISCV64_CC -print-file-name (got '$CRT1')"
 BASELINE_TAG=$("$READELF" -A "$CRT1" | sed -n 's/.*Tag_RISCV_arch: *"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p')
@@ -275,6 +328,25 @@ for elf in "${STAGED_ELFS[@]}"; do
   assert_rva23_fit "$elf"
   CONFIRMED_ELFS+=("$elf")
 done
+
+# ---- the LP-readiness probe payload (lane riscv64-cfi-zicfilp only) ----
+# A small static program built by the GCC 16 pin with NO CFI flags: the
+# readiness fact is measured under the toolchain the bench successor's LP class
+# will use, while the corpus itself stays the plain gcc-13 class.  It lives
+# outside $STAGE (run.sh plants it on the 9p share at run time), so the
+# staged-ELF loop above does not cover it - the ISA-fit gate runs on it here
+# explicitly, and the deploy asserts the guest hook's bound applet is present.
+PROBE="$BUILDD/lpprobe"
+rm -f "$PROBE"
+if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+  case "$RISCV64_GNU_PREFIX" in /*) ;; *) RISCV64_GNU_PREFIX="$ROOT/$RISCV64_GNU_PREFIX" ;; esac
+  [ -x "${RISCV64_GNU_PREFIX}gcc" ] ||
+    die "LP-readiness probe toolchain not found: ${RISCV64_GNU_PREFIX}gcc (RISCV64_GNU_PREFIX=$RISCV64_GNU_PREFIX) - install it or override RISCV64_GNU_PREFIX"
+  [ -x "$BUSYBOX_ROOT/usr/bin/timeout" ] ||
+    die "$BUSYBOX_ROOT/usr/bin/timeout missing - the guest init hook bounds the probe with the timeout applet, which busybox 1.36.1 installs under usr/bin, not bin (run make ARCH=riscv64 deploy first)"
+  "${RISCV64_GNU_PREFIX}gcc" -O2 -static -o "$PROBE" "$ROOT/scripts/riscv64/guest/lpprobe.c"
+  assert_rva23_fit "$PROBE"
+fi
 
 # ---- glibc NEEDED closure of every staged ELF, in the staged loader's dirs ----
 declare -A SEEN_LIBS=()

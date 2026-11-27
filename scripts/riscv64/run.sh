@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# run.sh LANE   (LANE = riscv64 | riscv64-cfi)
+# run.sh LANE   (LANE = riscv64 | riscv64-cfi | riscv64-cfi-zicfiss |
+#                      riscv64-cfi-zicfilp)
 #
 # Boots the deployed riscv64 image under qemu-system-riscv64 (virt machine,
 # the fw_jump.bin built from the pinned OpenSBI, the env.sh-pinned -cpu
-# profile - rva23s64 for the plain lane, the CFI property form for the armed
-# variant) with the stamped results directory exported to the guest over
-# virtio-9p.  The guest
+# profile - rva23s64 for the plain lane, the CFI base pin plus one
+# `,<token>=on` per CFI_EXTENSIONS token for a condition lane) with the stamped
+# results directory exported to the guest over virtio-9p.  The guest
 # (scripts/riscv64/guest/init) runs the prebuilt corpus with
 # `./run-test no-make corpus exhausted-run` and copies its results onto the
 # share;
@@ -23,11 +24,11 @@ set -euo pipefail
 # results.json carries the full record set of the tracked registry.
 
 case "${1:-}" in
-  riscv64|riscv64-cfi) ;;
-  *) echo "usage: $0 riscv64|riscv64-cfi" >&2; exit 2 ;;
+  riscv64|riscv64-cfi|riscv64-cfi-zicfiss|riscv64-cfi-zicfilp) ;;
+  *) echo "usage: $0 riscv64|riscv64-cfi|riscv64-cfi-zicfiss|riscv64-cfi-zicfilp" >&2; exit 2 ;;
 esac
 if [ $# -ne 1 ]; then
-  echo "usage: $0 riscv64|riscv64-cfi" >&2
+  echo "usage: $0 riscv64|riscv64-cfi|riscv64-cfi-zicfiss|riscv64-cfi-zicfilp" >&2
   exit 2
 fi
 LANE=$1
@@ -39,14 +40,28 @@ cd "$ROOT"
 
 die() { echo "riscv64/run ($LANE): $*" >&2; exit 1; }
 
-# The variant's bench class flag must accompany its lane name: the stamp's
-# flag line is what keeps the armed run distinguishable from the plain one.
+# The condition's bench class flag must accompany its lane name: the stamp's
+# flag line is what keeps an armed run distinguishable from the plain one.
 case "$LANE" in
-  riscv64)     EXPECT_FLAG="" ;;
-  riscv64-cfi) EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64)             EXPECT_FLAG="" ;;
+  riscv64-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64-cfi-zicfiss) EXPECT_FLAG=enable_riscv64_cfi ;;
+  riscv64-cfi-zicfilp) EXPECT_FLAG="" ;;
 esac
 [ "${ENABLE_FLAG:-}" = "$EXPECT_FLAG" ] ||
-  die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=${LANE%-cfi} enable_riscv64_cfi=yes run selects the variant)"
+  die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=${LANE%%-cfi*} enable_riscv64_cfi=<zicfiss|zicfilp|both> run selects a condition variant)"
+
+# The platform advertisement carrier must match the lane too: the Makefile
+# composes CFI_EXTENSIONS from the same valued flag, so a mismatch means the
+# lane wiring changed without this script.
+case "$LANE" in
+  riscv64)             want_ext="" ;;
+  riscv64-cfi)         want_ext="zicfiss,zicfilp" ;;
+  riscv64-cfi-zicfiss) want_ext="zicfiss" ;;
+  riscv64-cfi-zicfilp) want_ext="zicfilp" ;;
+esac
+[ "${CFI_EXTENSIONS:-}" = "$want_ext" ] ||
+  die "CFI_EXTENSIONS='${CFI_EXTENSIONS:-}' does not match lane $LANE (expected '$want_ext')"
 
 # ---- lane advisory lock ----
 mkdir -p "$BUILD_DIR"
@@ -80,6 +95,15 @@ esac
 rm -rf "$SHARE"
 mkdir -p "$SHARE"
 
+# The LP-readiness probe payload (lane riscv64-cfi-zicfilp only): the deploy
+# compiled it into $BUILDD/lpprobe; plant it on the share so the guest init
+# hook runs it.  No other lane carries a payload, so that hook is inert there.
+if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+  [ -x "$BUILDD/lpprobe" ] ||
+    die "$BUILDD/lpprobe missing - the deploy did not build the LP-readiness probe (run make ARCH=riscv64 enable_riscv64_cfi=zicfilp deploy)"
+  cp -f "$BUILDD/lpprobe" "$SHARE/lpprobe"
+fi
+
 # ---- collect + clean + assert, on every exit path ----
 cleanup() {
   rc=$?
@@ -88,10 +112,10 @@ cleanup() {
     echo "riscv64 lane ($LANE) aborted on timeout (124): publishing nothing" >&2
   else
     mkdir -p "$DEST"
-    for f in results.json results.dat variables.json guest-status.txt boot.log; do
+    for f in results.json results.dat variables.json guest-status.txt boot.log lpprobe.out; do
       [ -f "$SHARE/$f" ] && cp -f "$SHARE/$f" "$DEST/"
     done
-    ENABLE_FLAG="${ENABLE_FLAG:-}" RUN_STATUS="$rc" \
+    ENABLE_FLAG="${ENABLE_FLAG:-}" CFI_EXTENSIONS="${CFI_EXTENSIONS:-}" RUN_STATUS="$rc" \
       bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt"
     # A stamp must name the firmware it booted: the -bios pin plus the sha256
     # of the fw_jump.bin that was actually on disk for this run.
@@ -129,8 +153,8 @@ cleanup() {
     fi
     echo "collected $LANE lane artifacts into $DEST"
   fi
-  # The recipe inherits the lane's MAKEFLAGS (ARCH plus the class flag on the
-  # CFI variant), which the bench Makefile's own guard refuses; drop those
+  # The recipe inherits the lane's MAKEFLAGS (ARCH plus the class flag on an
+  # armed condition), which the bench Makefile's own guard refuses; drop those
   # names here (stage_corpus.sh's discipline) and let a failing clean fail the
   # lane - the error text is the diagnosis.
   assert_rc=0
@@ -152,14 +176,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The CPU request: rva23s64 in env.sh (qemu's named RVA23
-# Linux-capable hart profile) for the plain lane, the CFI property form
-# (rva23s64,zicfiss=on,zicfilp=on) for the armed variant - without the
+# The CPU request: rva23s64 in env.sh (qemu's named RVA23 Linux-capable hart
+# profile) for the plain lane; for a condition lane the base pin plus one
+# `,<token>=on` per CFI_EXTENSIONS token in carrier order (the both condition
+# reproduces the former both-form request byte-for-byte) - without the
 # advertisement the kernel and OpenSBI are blind to CFI.  Ubuntu's riscv64
 # cross glibc is RVA23U64-based, so a narrower model is a latent
 # illegal-instruction in the guest's own libc; rva23u64 is the whitelisted
 # fallback.  The machine/firmware/memory pins ride likewise.
-if [ "$LANE" = riscv64 ]; then CPU_REQ="$QEMU_CPU_RISCV64"; else CPU_REQ="$QEMU_CPU_RISCV64_CFI"; fi
+if [ "$LANE" = riscv64 ]; then
+  CPU_REQ="$QEMU_CPU_RISCV64"
+else
+  CPU_REQ="$QEMU_CPU_RISCV64_CFI_BASE"
+  IFS=, read -r -a _exts <<< "${CFI_EXTENSIONS:-}"
+  for _tok in "${_exts[@]}"; do
+    case "$_tok" in
+      zicfiss|zicfilp) CPU_REQ="$CPU_REQ,$_tok=on" ;;
+      *) die "unknown CFI extension token '$_tok' in CFI_EXTENSIONS='${CFI_EXTENSIONS:-}'" ;;
+    esac
+  done
+fi
 # shellcheck disable=SC2086
 set +e
 timeout "$LANE_RUN_TIMEOUT" "$QEMU_SYSTEM_RISCV64" \

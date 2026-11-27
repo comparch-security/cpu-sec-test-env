@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-11-26">
+    <meta name="last-modified" content="2026-11-27">
     <title>Lanes | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -53,6 +53,12 @@
                 <td>riscv64 (emulated)</td>
                 <td>A Linux guest interpreted by XiangShan NEMU; results parsed from the guest console</td>
                 <td>a built <code>../NEMU</code> interpreter (<code>NEMU_DIR</code>/<code>NEMU_BIN</code>), cross gcc-13</td>
+            </tr>
+            <tr>
+                <td><code>riscv64-cfi</code> / <code>-cfi-zicfiss</code> / <code>-cfi-zicfilp</code>, and the same three on <code>riscv64-nemu</code></td>
+                <td>riscv64</td>
+                <td>The two lanes above under a CFI condition: build class + ISA advertisement + (venue) interpreter pairing per condition</td>
+                <td>the plain lane's prerequisites, plus GCC 16 for the armed conditions and the LP probe</td>
             </tr>
             <tr>
                 <td><code>cheri_riscv64</code></td>
@@ -250,38 +256,128 @@
             from ever passing.
         </p>
 
-        <h2>riscv64-cfi, riscv64-nemu-cfi — the armed variants</h2>
+        <h2>riscv64-cfi* / riscv64-nemu-cfi* — the CFI condition matrix</h2>
         <p>
-            One build-class flag, <code>enable_riscv64_cfi=yes</code>, applied to
-            either riscv64-family lane. It changes exactly three things: the corpus
-            is built with the bench's RISC-V ISA-CFI class
+            One valued flag, <code>enable_riscv64_cfi=&lt;zicfiss|zicfilp|both&gt;</code>
+            (<code>=yes</code> aliases <code>both</code>), applied to either
+            riscv64-family lane. The <code>both</code> condition keeps the bare
+            <code>-cfi</code> lane name — the pre-2026-11-27 armed variant — and
+            each single condition adds its name: <code>riscv64-cfi-zicfiss</code>,
+            <code>riscv64-cfi-zicfilp</code>, and the same two on the NEMU venue.
+            The flag is refused on every other lane, on any other value, and
+            alongside <code>enable_riscv64_cheri</code>. A condition fixes three
+            orthogonal things:
+        </p>
+        <ul>
+            <li><strong>Build class.</strong> The <code>zicfiss</code> and
+            <code>both</code> conditions build the bench's RISC-V ISA-CFI class
             (<code>-march=rv64gc_zicfilp_zicfiss -fcf-protection=full</code>, GCC
             16.1.0, <code>-DCSB_CFI_SELF_ARM</code>, so every corpus binary arms a
-            Zicfiss shadow stack from its own <code>.init_array</code>); the guest
-            kernel is built with the same toolchain and its
-            <code>CONFIG_RISCV_USER_CFI</code>; and the <em>platform</em> is made to
-            advertise <code>zicfiss</code>/<code>zicfilp</code> — the qemu lane via
-            <code>-cpu rva23s64,zicfiss=on,zicfilp=on</code> (RVA23 does not include
-            the CFI extensions; they are opt-in CPU properties), the NEMU lane via
-            <code>venue/dtc-cfi.sh</code>, a dtc interposer that appends the two
-            extension strings to the generated DTS.
+            Zicfiss shadow stack from its own <code>.init_array</code>) and forward
+            the bench flag; the <code>zicfilp</code> condition keeps the plain class
+            (GCC 13) — the bench flag is simply not forwarded, an absent flag, not
+            an empty value — and adds the LP-readiness probe.</li>
+            <li><strong>Platform advertisement.</strong> The advertisement list is
+            the <code>CFI_EXTENSIONS</code> carrier (<code>zicfiss</code>,
+            <code>zicfilp</code>, or <code>zicfiss,zicfilp</code>),
+            Makefile-composed from the flag and forwarded to the lane recipes only
+            when non-empty (a plain lane's command lines must not grow the name).
+            The qemu conditions compose the CPU request from
+            <code>QEMU_CPU_RISCV64_CFI_BASE=rva23s64</code> plus one
+            <code>,&lt;token&gt;=on</code> per token in carrier order — the both
+            form is byte-identical to the bare <code>zicfiss,zicfilp</code> pin it
+            replaced — and the venue conditions export the same carrier to the
+            image builder, which passes it to the dtc interposer. The carrier also
+            rides every condition lane's stamp (<code>versions.txt</code>'s
+            <code>cfi-extensions:</code> line); the plain lanes' stamps carry no
+            such line.</li>
+            <li><strong>Interpreter pairing</strong> (venue only). The
+            <code>zicfiss</code> and <code>both</code> conditions boot the
+            CFI-verified <code>../NEMU-cfi</code> checkout
+            (<code>NEMU_CFI_DIR</code>/<code>NEMU_CFI_BIN</code>, commit <em>and</em>
+            binary sha256 pinned — an interpreter that is not the verified build
+            must not publish an armed stamp); the <code>zicfilp</code> condition
+            boots the plain pinned <code>../NEMU</code> with no sha pin — a
+            zicfilp-only advertisement is boot-safe there (measured 2026-11-27: the
+            venue boots cleanly, record-identical to its plain lane).</li>
+        </ul>
+        <p>
+            <strong>The advertisement is deliberately scoped to the conditions that
+            need it, and its safety is per-extension.</strong> Arming is gated on
+            it. An advertisement naming <code>zicfiss</code> in front of an
+            interpreter without the <code>ssp</code> CSR is a total boot panic —
+            the 7.3.4 kernel writes the shadow-stack state at the first return to
+            userspace (measured on the plain NEMU lane, 2026-11-17) — so the plain
+            lanes assert an advertisement-free compiled DTB, the venue's
+            zicfiss/both conditions keep the CFI-verified interpreter, and the
+            image builder asserts the compiled DTB carries <em>exactly</em> the
+            condition's list (an over-advertising DT re-introduces the panic). A
+            zicfilp-only advertisement is a different case: LP arming is
+            per-thread and prctl-gated, nothing shadow-stack touches at boot, and
+            the plain pinned interpreter boots it cleanly — precisely the
+            condition the LP probe measures.
         </p>
         <p>
-            The advertisement is deliberately variant-only. Arming is gated on it:
-            with an advertising DT in front of an interpreter that has no
-            <code>ssp</code> CSR, the kernel's first return to userspace is a total
-            boot panic (measured on the plain NEMU lane, 2026-11-17). The plain
-            lanes assert an advertisement-free compiled DTB; the variants assert the
-            opposite, two-sided.
+            <strong>The LP-readiness probe</strong> (the qemu zicfilp lane only,
+            <code>scripts/riscv64/guest/lpprobe.c</code>): the deploy compiles it
+            with GCC 16 (<code>-O2 -static</code>, asserting the binary's ISA
+            subset fits the <code>rva23</code> base model and that busybox's
+            <code>timeout</code> applet sits at the path the guest init resolves,
+            <code>usr/bin/timeout</code>), <code>run.sh</code> plants it on the
+            share, and the guest init runs it under that <code>timeout</code> guard
+            before the corpus (the hook is inert on every other lane; a hang still
+            publishes — <code>lpprobe-exit: 124</code> is the hang evidence). The
+            probe reads the kernel LP state
+            (<code>PR_GET_CFI=80</code>/<code>PR_SET_CFI=81</code> with selector
+            <code>PR_CFI_BRANCH_LANDING_PADS</code> — the measured kernel 7.3.4
+            interface; no <code>PR_*_INDIRECT_BR_LP</code> prctls exist and guessed
+            numbers collide with live prctls), then forks: the child arms LP with
+            one <code>PR_SET_CFI(ENABLE|LOCK)</code> call (LOCK-only is EINVAL) and
+            reports each step by raw <code>write(2)</code> mirrored down a pipe,
+            exiting via raw <code>exit_group</code>; the parent waitpids and
+            verdicts <code>GO(FCFI)</code> (SIGSEGV after a successful SET — the
+            armed child died enforcing; the readiness proof),
+            <code>GO(CLEAN)</code>, <code>NO-GO(SET-FAIL)</code>,
+            <code>NO-GO(ADVERT)</code> (the prctl refuses — LP not exposed),
+            <code>NO-GO(STATE)</code>. An uninstrumented process cannot survive its
+            own arming — the fatal indirect call after the SET is glibc's ifunc'd
+            <code>__strlen_vector</code> (<code>SEGV_CPERR</code>, code
+            <code>0xa</code>) — so no record can follow the arming call, and the
+            probe prints unbuffered raw lines only and always exits 0; the verdict
+            line is the contract. Measured verdict: <strong>GO(FCFI)</strong>
+            (stamp <code>20261126T232958Z</code>) — the kernel LP prctl works on a
+            zicfilp-only advertisement, which is the bench successor's gating
+            fact.
+        </p>
+        <p>
+            <strong>The interposer's append order is canonical, and the two
+            advertisement channels are independent.</strong>
+            <code>venue/dtc-cfi.sh</code> appends <code>zicfilp</code> before
+            <code>zicfiss</code> regardless of the carrier's order — the
+            boot-proven compiled spelling
+            (<code>riscv,isa-extensions = ..., "zicfilp", "zicfiss"</code> /
+            <code>riscv,isa = "..._zicfilp_zicfiss"</code>), kept byte-stable
+            across carrier reorderings — while the qemu CPU composition follows
+            the carrier's order (<code>zicfiss</code> first, matching the removed
+            pin). Each channel's stamp side asserts its own output.
         </p>
         <p>
             Failure signatures are distinct, and the diagnosis order is: platform
-            advertisement (guest DT / boot log), kernel symbol and cmdline,
-            firmware FWFT probe (OpenSBI v1.9 advertises LANDING_PAD and
+            advertisement (guest DT / boot log; the image builder's per-extension
+            DTB assertion names the interposer when it fires), kernel symbol and
+            cmdline, firmware FWFT probe (OpenSBI v1.9 advertises LANDING_PAD and
             SHADOW_STACK), then the self-arm blob's own lock-and-<code>ssrdp</code>
             canary. A record at code 20 on an armed lane is the self-arm fail path —
             an arming failure, never a measurement. Delivery codes are 30 (backward
-            edge, <code>sspopchk</code>) and 31 (forward edge, landing pad).
+            edge, <code>sspopchk</code>) and 31 (forward edge, landing pad). Every
+            lane script cross-checks <code>CFI_EXTENSIONS</code> against the lane
+            name and <code>ENABLE_FLAG</code> against the lane's expected pairing,
+            and the host-side makes and every bench-side clean run with
+            <code>enable_riscv64_cfi</code> unset — GNU make exports command-line
+            variables into every recipe child, so an unsanitized clean or rebuild
+            would arm the <em>next</em> lane's plain-class build; only the corpus
+            build may see the flag, re-exported from <code>LANE_FLAG</code> with
+            <code>ARCH=riscv64</code> (the sanctioned channel).
         </p>
         <p>
             Provisional results were the class's own, adjudicated at bench
@@ -373,18 +469,25 @@
             the deploy assembled.
         </p>
         <p>
-            The <code>riscv64-nemu-cfi</code> variant reuses the whole lane and
-            changes three inputs: the interpreter is the CFI-verified
-            <code>../NEMU-cfi</code> checkout (<code>NEMU_CFI_DIR</code>/
-            <code>NEMU_CFI_BIN</code>, commit <em>and</em> binary sha256 pinned —
-            an interpreter that is not the verified build must not publish an
-            armed stamp), the corpus and the guest are built with the CFI class and
-            the GCC 16 toolchain, and the generated DTS carries the
-            Zicfilp/Zicfiss advertisement through the <code>dtc-cfi.sh</code>
-            interposer. Its artifacts are lane-keyed
-            (<code>build/riscv64-nemu-cfi/</code>), seeded from the plain lane's
+            The CFI condition variants reuse the whole lane and change three
+            inputs, per condition (see the condition-matrix section above): the
+            interpreter — the CFI-verified <code>../NEMU-cfi</code> checkout for
+            <code>zicfiss</code>/<code>both</code>
+            (<code>NEMU_CFI_DIR</code>/<code>NEMU_CFI_BIN</code>, commit <em>and</em>
+            binary sha256 pinned), the plain pinned <code>../NEMU</code> for
+            <code>zicfilp</code>; the corpus class and its toolchain —
+            <code>prepare.sh</code> derives <code>CORPUS_TOOLCHAIN</code> from the
+            condition (gcc16 for an armed condition, gcc13 for the zicfilp
+            condition and the plain lane) and exports it; <code>build-image.sh</code>
+            is its only consumer and dies on an unset value, keying the closure
+            and shim to it; and the generated DTS, which carries exactly the
+            condition's advertisement through the <code>dtc-cfi.sh</code>
+            interposer. Every condition's artifacts are lane-keyed
+            (<code>build/&lt;lane&gt;/</code>), seeded from the plain lane's
             platform sources; the plain lane never sees the interposer and asserts
-            its compiled DTB carries no CFI string.
+            its compiled DTB carries no CFI string, and the venue builds run with
+            <code>enable_riscv64_cfi</code> unset so the dispatcher's valued flag
+            cannot leak into the bench children.
         </p>
 
         <h2>cheri_riscv64</h2>
@@ -452,7 +555,7 @@
         </p>
     </main>
     <footer>
-        <p>Last updated: 2026-11-26 — keep in sync with <code>env.sh</code> and
+        <p>Last updated: 2026-11-27 — keep in sync with <code>env.sh</code> and
             <code>scripts/</code>.</p>
     </footer>
 </body>

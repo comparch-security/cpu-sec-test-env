@@ -28,7 +28,7 @@
 # ssp CSR at the first return to userspace only when the guest DT advertises
 # zicfiss (measured 2026-11-17: an advertising DT plus the plain pinned
 # interpreter - NEMU master, no ssp CSR - panics at boot), which is why the
-# advertisement below is scoped to the CFI variant lane.  The kernel is built
+# advertisement below is scoped to the condition lanes.  The kernel is built
 # by the GCC 16 toolchain pin: the
 # symbol's Kconfig gate is a cc-option probe that gcc-13 fails, after which the
 # symbol silently vanishes.  The 6.x rationale below still holds and is why
@@ -42,13 +42,15 @@
 # The env repo's riscv64 lane pins this same kernel for this same reason; they
 # are pinned into the config here and asserted against the built .config.
 #
-# The guest device tree advertises Zicfilp/Zicfiss for the CFI VARIANT lane
-# only (ENABLE_FLAG=enable_riscv64_cfi; the venue interposes on dtc, see
-# venue/dtc-cfi.sh): OpenSBI v1.9 gates its FWFT SHADOW_STACK advertisement on
-# the DT hart features and the kernel's user-CFI probe reads the same node, so
-# without it both are blind to CFI.  The plain lane compiles an
-# advertisement-free DT and asserts the NEGATIVE - with the advertisement its
-# pinned interpreter (no ssp CSR) panics at the first userspace return.
+# The guest device tree advertises exactly the condition's extension list
+# (CFI_EXTENSIONS; the venue interposes on dtc, see venue/dtc-cfi.sh): OpenSBI
+# v1.9 gates its FWFT SHADOW_STACK advertisement on the DT hart features and
+# the kernel's user-CFI probe reads the same node, so without it both are blind
+# to CFI.  The plain lane compiles an advertisement-free DT and asserts the
+# NEGATIVE - with the advertisement its pinned interpreter (no ssp CSR) panics
+# at the first userspace return.  The zicfilp-only condition pairs the plain
+# interpreter and is a GUARDED PROBE: the venue boots and reports, never
+# refuses - a boot panic is a recorded finding, not a venue failure.
 
 set -euo pipefail
 
@@ -113,14 +115,18 @@ export SOURCE_DATE_EPOCH
 [ -f "$CORPUS/manifest.json" ] || die "$CORPUS/manifest.json missing; stage_corpus.sh did not complete for this lane"
 [ -d "$CORPUS/test" ] || die "$CORPUS/test missing; stage_corpus.sh did not complete for this lane"
 
-# The DT ISA advertisement is scoped to the CFI variant lane (see the header):
-# prepare.sh has already matched ENABLE_FLAG against the lane name, so this is
-# the venue-side reading of the same switch - an unknown value means the lane
-# wiring changed without this script.
-case "${ENABLE_FLAG:-}" in
-    "")                 CFI_VARIANT=0 ;;
-    enable_riscv64_cfi) CFI_VARIANT=1 ;;
-    *) die "ENABLE_FLAG='${ENABLE_FLAG}' is not a riscv64-nemu lane flag ('' or enable_riscv64_cfi)" ;;
+# The DT ISA advertisement is the condition's extension list (see the header):
+# prepare.sh exports CFI_EXTENSIONS after matching it against the lane name, so
+# a value outside the three condition lists means the lane wiring changed
+# without this script.  CFI_LIST is the same list space-separated, for the
+# list-aware compiled-DTB assertion below.
+CFI_EXTENSIONS="${CFI_EXTENSIONS:-}"
+case "$CFI_EXTENSIONS" in
+    "")              CFI_ADV=0; CFI_LIST="" ;;
+    zicfiss)         CFI_ADV=1; CFI_LIST="zicfiss" ;;
+    zicfilp)         CFI_ADV=1; CFI_LIST="zicfilp" ;;
+    zicfiss,zicfilp) CFI_ADV=1; CFI_LIST="zicfiss zicfilp" ;;
+    *) die "CFI_EXTENSIONS='$CFI_EXTENSIONS' is not a riscv64-nemu condition list ('' | zicfiss | zicfilp | zicfiss,zicfilp)" ;;
 esac
 
 # The packing step below requires GNU cpio's --reproducible; probe it here,
@@ -267,7 +273,8 @@ mkdir -p "$DEST/bench/test" "$DEST/bench/lib/common" "$DEST/lib"
 # variable changes alone, and the worktree may carry a host build.  The
 # scheduler's own CSB_TARGET_ARCH is $(ARCH) here, i.e. the riscv64 token the
 # tracked registry's skip lists are written in (none for this lane).
-make -B -C "$ROOT/benchmark" run-test lib/common/libcfi.so \
+env -u MAKEFLAGS -u MFLAGS -u ARCH -u enable_riscv64_cfi \
+    make -B -C "$ROOT/benchmark" run-test lib/common/libcfi.so \
     ARCH=riscv64 CXX="$CXX" ASM="$ASM" OBJDUMP="$OBJDUMP" >"$DEST/scheduler-crossbuild.log" 2>&1
 install -m 0755 "$ROOT/benchmark/run-test" "$DEST/bench/run-test"
 cp -p "$ROOT/benchmark/lib/common/libcfi.so" "$DEST/bench/lib/common/libcfi.so"
@@ -301,15 +308,22 @@ echo "== [6/8] runtime libraries (NEEDED + PT_INTERP closure)"
 # multiarch dirs).  The closure goes into CLOSURE_DIR; the loader itself stays
 # at its PT_INTERP path - the kernel opens that absolute path at execve.
 is_elf() { [ "$(head -c4 "$1" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; }
-if [ "$CFI_VARIANT" -eq 1 ]; then
-    CLOSURE_DIR="$DEST/lib64/lp64d"
-    CLOSURE_REL=/lib64/lp64d
-    LOADER_SEARCH="/lib64/lp64d /usr/lib64/lp64d"
-else
-    CLOSURE_DIR="$DEST/lib"
-    CLOSURE_REL=/lib
-    LOADER_SEARCH="/lib /usr/lib"
-fi
+# The corpus toolchain decides the loader's search dirs too: prepare.sh exports
+# CORPUS_TOOLCHAIN (it is the only caller), so an unset/unexpected value means
+# the lane wiring changed without this script.
+case "${CORPUS_TOOLCHAIN:-}" in
+    gcc16)
+        CLOSURE_DIR="$DEST/lib64/lp64d"
+        CLOSURE_REL=/lib64/lp64d
+        LOADER_SEARCH="/lib64/lp64d /usr/lib64/lp64d"
+        ;;
+    gcc13)
+        CLOSURE_DIR="$DEST/lib"
+        CLOSURE_REL=/lib
+        LOADER_SEARCH="/lib /usr/lib"
+        ;;
+    *) die "CORPUS_TOOLCHAIN='${CORPUS_TOOLCHAIN:-<unset>}' is not gcc13/gcc16 - prepare.sh exports it for every venue lane" ;;
+esac
 mkdir -p "$CLOSURE_DIR"
 declare -a queue=()
 queue+=("$DEST/bench/run-test")
@@ -443,9 +457,9 @@ PY
 # so the patch point is the builder's own DTC env hook.  The interposer is
 # INSTALLED into the image build tree with an explicit mode - build-firmware
 # execs "$DTC" directly, and this repository tracks its scripts without the
-# executable bit.  Only the CFI variant interposes; the plain lane hands the
+# executable bit.  Only a condition lane interposes; the plain lane hands the
 # real dtc, so its DT carries no advertisement (the assertion below pins that).
-if [ "$CFI_VARIANT" -eq 1 ]; then
+if [ "$CFI_ADV" -eq 1 ]; then
     DTC_TOOL="$OUT/dtc-cfi.sh"
     install -m 0755 "$ROOT/scripts/riscv64_nemu/venue/dtc-cfi.sh" "$DTC_TOOL"
 else
@@ -458,28 +472,33 @@ CROSS_COMPILE="$CROSS_COMPILE" DTC="$DTC_TOOL" \
     bash "$WB/scripts/build-firmware-linux.sh" \
         "$OUT/gcpt/build/gcpt.bin" "$OUT/opensbi" "$OUT/generated-dts" "$OUT/kernel/Image" "$DEST"
 
-# The DT advertisement is a precondition of arming, so the CFI variant asserts
-# it on the COMPILED tree the firmware embeds - never on the template that was
-# handed in (workload-builder regenerates the template, and the interposer
-# patches what dtc actually compiles).  The plain lane asserts the opposite:
-# its pinned interpreter has no ssp CSR, and an advertising DT makes the 7.3.4
-# kernel write it at the first userspace return - a measured boot panic.
+# The DT advertisement is a precondition of arming, so this asserts it on the
+# COMPILED tree the firmware embeds - never on the template that was handed in
+# (workload-builder regenerates the template, and the interposer patches what
+# dtc actually compiles).  The assertion is LIST-AWARE over the known CFI
+# tokens: a token in the condition's list must be present, one outside it must
+# be absent.  The plain lane therefore asserts the negative - its pinned
+# interpreter has no ssp CSR, and an advertising DT makes the 7.3.4 kernel
+# write it at the first userspace return (a measured boot panic).
 DTB="$OUT/dt/xiangshan.dtb"
 [ -f "$DTB" ] || die "the firmware build produced no $DTB"
 dtb_dts=$(dtc -I dtb -O dts "$DTB" 2>/dev/null) ||
     die "cannot decompile $DTB to verify the guest DT's ISA advertisement"
 for ext in zicfiss zicfilp; do
-    if [ "$CFI_VARIANT" -eq 1 ]; then
-        case "$dtb_dts" in
-            *"$ext"*) ;;
-            *) die "the compiled guest DTB $DTB advertises no $ext - the venue's dtc interposer (venue/dtc-cfi.sh) did not run or the DTS carries no riscv,isa-extensions; without the advertisement OpenSBI and the kernel are blind to CFI and every armed record would exit 20" ;;
-        esac
-    else
-        case "$dtb_dts" in
-            *"$ext"*) die "the compiled guest DTB $DTB advertises $ext on the PLAIN lane - the advertisement is scoped to enable_riscv64_cfi; with it the 7.3.4 kernel writes the ssp CSR at the first userspace return and the pinned interpreter (no such CSR) panics at boot" ;;
-            *) ;;
-        esac
-    fi
+    case " $CFI_LIST " in
+        *" $ext "*)
+            case "$dtb_dts" in
+                *"$ext"*) ;;
+                *) die "the compiled guest DTB $DTB advertises no $ext although the condition's list (CFI_EXTENSIONS=$CFI_EXTENSIONS) names it - the venue's dtc interposer (venue/dtc-cfi.sh) did not run or the DTS carries no riscv,isa-extensions; without the advertisement OpenSBI and the kernel are blind to CFI and every armed record would exit 20" ;;
+            esac
+            ;;
+        *)
+            case "$dtb_dts" in
+                *"$ext"*) die "the compiled guest DTB $DTB advertises $ext although the condition's list (CFI_EXTENSIONS='$CFI_EXTENSIONS') does not - the advertisement must be exactly the condition's list; an over-advertising DT also makes the 7.3.4 kernel write the ssp CSR at the first userspace return, and the plain pinned interpreter (no such CSR) panics at boot" ;;
+                *) ;;
+            esac
+            ;;
+    esac
 done
 
 python3 - "$DEST" "$NEMU_BIN" "$ROOT/benchmark" "$CXX" \

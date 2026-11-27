@@ -9,12 +9,15 @@
 # cheri_riscv64 and
 # aarch64-morello (CheriBSD purecap guests booted under the CHERI/Morello
 # qemu, corpus delivered over virtio-9p - real lanes since the CHERI
-# bring-up landed).  The two riscv64 lanes have ARMED VARIANTS - lane names
-# riscv64-cfi and riscv64-nemu-cfi, selected with enable_riscv64_cfi=yes on
-# the corresponding ARCH: same lane mechanics, the bench's CFI build class
-# (GCC 16 toolchain, -march=rv64gc_zicfilp_zicfiss -fcf-protection=full,
-# Zicfiss self-arm), their own lane-keyed build/ and results/ trees, and the
-# CFI CPU model on the qemu side.
+# bring-up landed).  The two riscv64 lanes have CFI CONDITION VARIANTS, one per
+# cell of the release matrix, selected with enable_riscv64_cfi=zicfiss|zicfilp|
+# both on the corresponding ARCH (=yes stays the alias for both): lane names
+# <ARCH>-cfi (both) and <ARCH>-cfi-<condition>.  A condition fixes three
+# orthogonal things - the bench build class (zicfiss/both forward
+# enable_riscv64_cfi; zicfilp runs the plain class), the platform ISA
+# advertisement (CFI_EXTENSIONS on the CPU request / the venue interposer), and
+# the interpreter pairing (the venue's zicfilp-only pairing with the plain NEMU
+# is a guarded probe) - with their own lane-keyed build/ and results/ trees.
 #
 # Every lane run's preflight: `git -C benchmark status --short` empty (one
 # environment, one pin) - see env.sh's bench-pin block for what counts as a
@@ -36,7 +39,7 @@ ARCH ?= $(shell arch)
 # The CHERI enable flags select the scaffolded CHERI lanes directly.
 ifneq ($(enable_riscv64_cheri),)
   ifneq ($(enable_riscv64_cfi),)
-$(error enable_riscv64_cfi=yes cannot be combined with enable_riscv64_cheri: the CFI variant arms riscv64 under Linux, the CHERI lane boots CheriBSD)
+$(error enable_riscv64_cfi cannot be combined with enable_riscv64_cheri: the CFI condition arms riscv64 under Linux, the CHERI lane boots CheriBSD)
   endif
   override ARCH := cheri_riscv64
 endif
@@ -111,19 +114,46 @@ $(error select at most one of enable_aarch64_{pa,bti,mte}=yes (got: $(_AARCH64_S
   endif
 endif
 
-# riscv64 CFI variant flag: enable_riscv64_cfi=yes selects the ARMED VARIANT
-# of ARCH=riscv64 (lane `riscv64-cfi`) or ARCH=riscv64-nemu (lane
-# `riscv64-nemu-cfi`).  The flag is the bench build-class flag of the same
-# spelling (stage_corpus.sh exports it into the corpus invocation's
-# environment); the lane name is the env-side identifier - the scripts' lane
-# argument, the lane-keyed build/results trees and the stamp's flag line.
-# Any other ARCH is refused: the class builds only riscv64.
+# riscv64 CFI condition flag: enable_riscv64_cfi=zicfiss|zicfilp|both selects
+# one cell of the release matrix for ARCH=riscv64 (lane `riscv64-cfi` for both,
+# `riscv64-cfi-<condition>` otherwise) or ARCH=riscv64-nemu (the same names on
+# the NEMU venue).  `=yes` is the alias for both, so every existing invocation
+# keeps working and the both-form request stays byte-identical.  Three carriers
+# travel per condition:
+#   ENABLE_FLAG     the bench build-class flag of the same spelling - kept for
+#                   zicfiss/both, EMPTY for zicfilp whose corpus is the plain
+#                   class (no bench change exists yet)
+#   CFI_EXTENSIONS  the platform ISA advertisement list: zicfiss, zicfilp, or
+#                   zicfiss,zicfilp (forwarded only when non-empty, so the
+#                   plain lane's recipe output stays free of the name)
+#   LANE_NAME       the lane identifier - the scripts' lane argument, the
+#                   lane-keyed build/results trees and the stamp's identity
+# Any other ARCH is refused: the condition builds only riscv64.
 ifneq ($(enable_riscv64_cfi),)
   ifneq ($(filter $(ARCH),riscv64 riscv64-nemu),$(ARCH))
-$(error enable_riscv64_cfi=yes applies only to ARCH=riscv64 or ARCH=riscv64-nemu (ARCH=$(ARCH)))
+$(error enable_riscv64_cfi applies only to ARCH=riscv64 or ARCH=riscv64-nemu (ARCH=$(ARCH)))
   endif
-  ENABLE_FLAG := enable_riscv64_cfi
-  LANE_NAME := $(ARCH)-cfi
+  ifeq ($(filter $(enable_riscv64_cfi),zicfiss zicfilp both yes),)
+$(error enable_riscv64_cfi=$(enable_riscv64_cfi) is not an accepted value (expected zicfiss|zicfilp|both, or the =yes alias for both))
+  endif
+  ifeq ($(enable_riscv64_cfi),yes)
+    _CFI_COND := both
+  else
+    _CFI_COND := $(enable_riscv64_cfi)
+  endif
+  ifeq ($(_CFI_COND),zicfiss)
+    ENABLE_FLAG := enable_riscv64_cfi
+    CFI_EXTENSIONS := zicfiss
+    LANE_NAME := $(ARCH)-cfi-zicfiss
+  else ifeq ($(_CFI_COND),zicfilp)
+    ENABLE_FLAG :=
+    CFI_EXTENSIONS := zicfilp
+    LANE_NAME := $(ARCH)-cfi-zicfilp
+  else
+    ENABLE_FLAG := enable_riscv64_cfi
+    CFI_EXTENSIONS := zicfiss,zicfilp
+    LANE_NAME := $(ARCH)-cfi
+  endif
 endif
 
 # The shared lane-lock body (advisory, fail-fast, names the holder).  The lock
@@ -269,15 +299,15 @@ else ifeq ($(ARCH),riscv64)
 deploy:
 	@set -e
 	$(call acquire_lane_lock,$(LANE_NAME))
-	ENABLE_FLAG=$(ENABLE_FLAG) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64/build_sbi.sh
-	ENABLE_FLAG=$(ENABLE_FLAG) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64/build_kernel.sh
-	ENABLE_FLAG=$(ENABLE_FLAG) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64/build_busybox.sh
-	ENABLE_FLAG=$(ENABLE_FLAG) LANE_LOCK_INHERITED=1 \
+	ENABLE_FLAG=$(ENABLE_FLAG) $(if $(CFI_EXTENSIONS),CFI_EXTENSIONS=$(CFI_EXTENSIONS)) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64/build_sbi.sh
+	ENABLE_FLAG=$(ENABLE_FLAG) $(if $(CFI_EXTENSIONS),CFI_EXTENSIONS=$(CFI_EXTENSIONS)) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64/build_kernel.sh
+	ENABLE_FLAG=$(ENABLE_FLAG) $(if $(CFI_EXTENSIONS),CFI_EXTENSIONS=$(CFI_EXTENSIONS)) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64/build_busybox.sh
+	ENABLE_FLAG=$(ENABLE_FLAG) $(if $(CFI_EXTENSIONS),CFI_EXTENSIONS=$(CFI_EXTENSIONS)) LANE_LOCK_INHERITED=1 \
 	  timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64/build_image.sh $(LANE_NAME)
 
 run:
 	@set -e
-	ENABLE_FLAG=$(ENABLE_FLAG) bash scripts/riscv64/run.sh $(LANE_NAME)
+	ENABLE_FLAG=$(ENABLE_FLAG) $(if $(CFI_EXTENSIONS),CFI_EXTENSIONS=$(CFI_EXTENSIONS)) bash scripts/riscv64/run.sh $(LANE_NAME)
 
 # The variant's tree (build/$(LANE_NAME)) carries its corpus, stage tree,
 # rootfs.cpio and manifest; the shared kernel Image, fw_jump.bin and
@@ -306,11 +336,11 @@ else ifeq ($(ARCH),riscv64-nemu)
 # session), so no outer timeout here.
 deploy:
 	@set -e
-	ENABLE_FLAG=$(ENABLE_FLAG) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64_nemu/prepare.sh $(LANE_NAME)
+	ENABLE_FLAG=$(ENABLE_FLAG) $(if $(CFI_EXTENSIONS),CFI_EXTENSIONS=$(CFI_EXTENSIONS)) timeout $(LANE_DEPLOY_TIMEOUT) bash scripts/riscv64_nemu/prepare.sh $(LANE_NAME)
 
 run:
 	@set -e
-	ENABLE_FLAG=$(ENABLE_FLAG) LANE_RUN_TIMEOUT='$(LANE_RUN_TIMEOUT)' bash scripts/riscv64_nemu/run.sh $(LANE_NAME)
+	ENABLE_FLAG=$(ENABLE_FLAG) $(if $(CFI_EXTENSIONS),CFI_EXTENSIONS=$(CFI_EXTENSIONS)) LANE_RUN_TIMEOUT='$(LANE_RUN_TIMEOUT)' bash scripts/riscv64_nemu/run.sh $(LANE_NAME)
 
 clean:
 	@set -e

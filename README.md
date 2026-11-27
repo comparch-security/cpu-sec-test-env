@@ -22,18 +22,45 @@ on every supported architecture from a single repository:
   `qemu-system-riscv64` (`-M virt`), results extracted over a virtio-9p share.
   The guest boots the `fw_jump.bin` this repository builds from its pinned
   OpenSBI v1.9 (not QEMU's bundled blobs).
-- **riscv64-cfi**, **riscv64-nemu-cfi** — the *armed* variants of the two lanes
-  above: the same corpus built with the bench's RISC-V ISA-CFI build class
-  (`enable_riscv64_cfi=yes`, GCC 16.1.0, `-march=rv64gc_zicfilp_zicfiss
-  -fcf-protection=full`), so every corpus binary arms a Zicfiss shadow stack at
-  startup and reports a hardware control-flow-protection violation as the CFI
-  delivery codes (30 backward edge, 31 forward edge). Arming is gated on the
-  **platform's** ISA advertisement, so the two variants alone boot a
-  CFI-advertising platform: the qemu variant requests
-  `-cpu rva23s64,zicfiss=on,zicfilp=on`, and the NEMU variant's venue DTS gains
-  the two extension strings through a dtc interposer. The plain lanes keep an
-  advertisement-free platform, because an advertising DT in front of an
-  interpreter without the `ssp` CSR is a boot panic.
+- **riscv64 CFI condition lanes** — the two riscv64 families above each carry
+  three CFI condition variants selected with the valued flag
+  `enable_riscv64_cfi=<zicfiss|zicfilp|both>` (`=yes` aliases `both`):
+  `<lane>-cfi` (both — the pre-2026-11-27 armed variant, name unchanged),
+  `<lane>-cfi-zicfiss` and `<lane>-cfi-zicfilp`. A condition fixes three
+  orthogonal things. **Build class:** the `zicfiss` and `both` conditions build
+  the bench's RISC-V ISA-CFI class (the bench flag `enable_riscv64_cfi`, GCC
+  16.1.0, `-march=rv64gc_zicfilp_zicfiss -fcf-protection=full`), so every
+  corpus binary arms a Zicfiss shadow stack at startup and reports a hardware
+  control-flow-protection violation as the CFI delivery codes (30 backward
+  edge, 31 forward edge); the `zicfilp` condition keeps the plain class (GCC
+  13, no bench flag) and adds the LP-readiness probe (next bullet).
+  **Platform advertisement:** the qemu conditions compose the CPU request as
+  base plus one `,<token>=on` per extension (`rva23s64,zicfiss=on`,
+  `rva23s64,zicfilp=on`, and the both form — byte-identical to the bare
+  `zicfiss,zicfilp` pin it replaced), and the venue conditions interpose the
+  same extension list into the generated DTS through a dtc interposer.
+  **Interpreter pairing** (venue only): the `zicfiss` and `both` conditions
+  boot the CFI-verified `../NEMU-cfi`; the `zicfilp` condition boots the plain
+  pinned `../NEMU`, because a zicfilp-only advertisement is boot-safe there
+  (measured 2026-11-27: the venue boots cleanly and is record-identical to its
+  plain lane), while an advertisement naming `zicfiss` in front of an
+  interpreter without the `ssp` CSR is a boot panic (measured 2026-11-17) —
+  which is also why the plain lanes keep an advertisement-free platform.
+- **LP-readiness probe** (`scripts/riscv64/guest/lpprobe.c`, planted on the
+  `riscv64-cfi-zicfilp` lane) — a small static
+  payload the deploy compiles with GCC 16: it reads the kernel LP state
+  (`PR_GET_CFI`/`PR_SET_CFI`, selector `PR_CFI_BRANCH_LANDING_PADS`), then
+  forks a child that enables-and-locks landing pads in one `PR_SET_CFI` call.
+  An uninstrumented process cannot survive its own arming — the child dies
+  `SEGV_CPERR` at its first lpad-less indirect call, and that death *is* the
+  enforcement proof — so the probe reports raw state lines and a verdict:
+  `GO(FCFI)` (kernel arms and enforces LP), `GO(CLEAN)`, `NO-GO(SET-FAIL)`,
+  `NO-GO(ADVERT)` (the prctl refuses — LP not exposed), `NO-GO(STATE)`. The
+  verdict line in the stamp's `lpprobe.out` is the bench successor's gating
+  fact; measured **GO(FCFI)** at stamp `20261126T232958Z` — the kernel LP
+  prctl works on a zicfilp-only advertisement. The guest runs it under a
+  `timeout` guard so an unexpected hang still publishes (`lpprobe-exit: 124`
+  is the hang evidence).
 - **CHERI** — two real lanes, `cheri_riscv64` and `aarch64-morello`: purecap
   CheriBSD 15.0-CURRENT guests under CHERI-LLVM's `qemu-system-riscv64xcheri`
   and `qemu-system-morello`, booted from pinned disk images with the corpus
@@ -47,9 +74,10 @@ on every supported architecture from a single repository:
   XiangShan NEMU (`../NEMU`, commit-pinned), with results extracted from the
   guest console. Deploy-first, like the system lanes; the NEMU location is a
   relative default, so the lane follows the workspace layout without an
-  absolute path in `env.sh`. The `riscv64-nemu-cfi` variant instead boots the
-  workspace's CFI-verified checkout (`../NEMU-cfi`, commit- **and**
-  binary-sha256-pinned).
+  absolute path in `env.sh`. The CFI conditions' interpreter pairing follows
+  the condition: `zicfiss`/`both` boot the workspace's CFI-verified checkout
+  (`../NEMU-cfi`, commit- **and** binary-sha256-pinned), `zicfilp` boots the
+  plain pinned `../NEMU`.
 
 The benchmark itself lives in the `benchmark/` git submodule
 (`comparch-security/cpu-sec-bench`), consumed read-only at the commit pinned in
@@ -107,13 +135,15 @@ sudo apt install qemu-system-riscv qemu-system-data qemu-user qemu-user-binfmt \
   overridable pair (absolute paths allowed); the lane records the binary's
   sha256 and compares it run-to-run rather than pinning it, so a stale local
   build is disclosed, not silently reused.
-- **GCC 16.1.0 riscv64 toolchain** (`riscv64-unknown-linux-gnu-*`) for the guest
-  kernel and the two CFI variant lanes — the workspace's `riscv-gnu-toolchain`
+- **GCC 16.1.0 riscv64 toolchain** (`riscv64-unknown-linux-gnu-*`) for the
+  guest kernel, the armed CFI conditions (`zicfiss`/`both`) and the LP-readiness
+  probe — the workspace's `riscv-gnu-toolchain`
   build, resolved by the repo-relative default
   `RISCV64_GNU_PREFIX=../riscv/bin/riscv64-unknown-linux-gnu-` (an absolute
-  override wins). gcc-13 has neither Zicfilp/Zicfiss nor the user-CFI Kconfig
-  gate, so the kernel and the armed corpus cannot be built with it. The plain
-  lanes' corpus stays on the apt cross toolchains above.
+  override wins). gcc-13 has neither Zicfilp/Zicfiss nor the user-CFI
+  Kconfig gate, so the kernel and the armed corpus cannot be built with it. The
+  plain-class corpus (the plain lanes and the `zicfilp` condition) stays on
+  the apt cross toolchains above.
 - A CFI-verified NEMU checkout for the `riscv64-nemu-cfi` lane: a sibling
   `NEMU-cfi` at the pinned `NEMU_CFI_COMMIT` (NEMU master plus the Zicfiss/
   Zicfilp implementation, validated by the workspace's CFI research cycles),
@@ -151,13 +181,15 @@ naming whatever is missing.
 ## Usage
 
 ```bash
-make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=yes] <deploy|run|clean|dump>
+make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|zicfilp|both>] <deploy|run|clean|dump>
 ```
 
-The `enable_riscv64_cfi=yes` flag turns a riscv64-family lane into its armed
-variant: on `ARCH=riscv64` it selects lane `riscv64-cfi`, on `ARCH=riscv64-nemu`
-lane `riscv64-nemu-cfi` (it is refused on every other lane, and so is combining
-it with `enable_riscv64_cheri`).
+The valued `enable_riscv64_cfi=<zicfiss|zicfilp|both>` flag selects a CFI
+condition variant of a riscv64-family lane (`=yes` aliases `both`): on
+`ARCH=riscv64` it selects `riscv64-cfi` (both), `riscv64-cfi-zicfiss` or
+`riscv64-cfi-zicfilp`, and the same triple on `ARCH=riscv64-nemu`. It is
+refused on every other lane, on any value outside the set, and when combined
+with `enable_riscv64_cheri`.
 
 | Command | What it does |
 |---|---|
@@ -166,19 +198,19 @@ it with `enable_riscv64_cheri`).
 | `make ARCH=aarch64 enable_aarch64_pa=yes run` | Pointer-auth variant (same for `bti`, `mte`; one variant at a time) |
 | `make ARCH=riscv64 deploy` | Builds the OpenSBI firmware, kernel + busybox + rootfs image + corpus (`build/riscv64/`) |
 | `make ARCH=riscv64 run` | Boots the image, runs the corpus in the guest, extracts results |
-| `make ARCH=riscv64 enable_riscv64_cfi=yes deploy` / `run` | The armed variant (`riscv64-cfi`): the same deploy plus the CFI corpus build and a CFI-advertising CPU pin; artifacts under `build/riscv64-cfi/` and `results/riscv64-cfi/` |
+| `make ARCH=riscv64 enable_riscv64_cfi=<value> deploy` / `run` | A CFI condition variant of the riscv64 lane — `both` → `riscv64-cfi` (the armed variant, both extensions advertised), `zicfiss` → `riscv64-cfi-zicfiss` (armed corpus, zicfiss-only advertisement), `zicfilp` → `riscv64-cfi-zicfilp` (plain corpus + LP-readiness probe under a zicfilp-only advertisement); artifacts under `build/<lane>/` and `results/<lane>/` |
 | `make ARCH=cheri_riscv64 deploy` | Builds the CHERI riscv64 emulator, the CheriBSD disk image and the corpus (a cold `deploy` is a world build — hours) |
 | `make ARCH=cheri_riscv64 run` | Boots the pinned image under `qemu-system-riscv64xcheri`, runs the corpus in the guest, collects results in `results/cheri_riscv64/<stamp>/` |
 | `make ARCH=aarch64-morello deploy` / `run` | The Morello lane (`qemu-system-morello`, UEFI + `loader(8)`); results in `results/aarch64-morello/<stamp>/` |
 | `make ARCH=riscv64-nemu deploy` | Stages the corpus through the shared orchestrator and builds the guest image and its rootfs through the absorbed venue package (`build/riscv64-nemu/`); seeded caches make it run offline |
 | `make ARCH=riscv64-nemu run` | Boots the image under the pinned NEMU, runs the whole suite in the guest, extracts the results from the console |
-| `make ARCH=riscv64-nemu enable_riscv64_cfi=yes deploy` / `run` | The armed NEMU variant (`riscv64-nemu-cfi`): boots the pinned `../NEMU-cfi` interpreter over a CFI-advertising venue DTB; artifacts under `build/riscv64-nemu-cfi/` and `results/riscv64-nemu-cfi/` |
+| `make ARCH=riscv64-nemu enable_riscv64_cfi=<value> deploy` / `run` | A CFI condition variant of the NEMU lane — `both` → `riscv64-nemu-cfi` (the CFI-verified interpreter over a both-advertising venue DTB), `zicfiss` → `riscv64-nemu-cfi-zicfiss` (armed corpus, zicfiss-only DTB, CFI-verified interpreter), `zicfilp` → `riscv64-nemu-cfi-zicfilp` (plain interpreter, plain corpus — the LP-readiness probe is a qemu-family payload and this lane carries none); artifacts under `build/<lane>/` and `results/<lane>/` |
 | `make ARCH=<lane> clean` | Removes that lane's build tree and the bench's generated files |
 | `make ARCH=x86_64 dump` | The bench's own dump target (the system lanes refuse: their corpora are staged corpus-keyed — riscv64's and the CHERI lanes' binaries live inside their guest images) |
 
 `ARCH` defaults to the host architecture. `deploy` is implicit for the host
-lanes — `run` does everything. For the riscv64 family (both plain and armed
-variants), riscv64-nemu and CHERI lanes,
+lanes — `run` does everything. For the riscv64 family (plain and every CFI
+condition) and the CHERI lanes,
 run `deploy` first, then `run` (each is wrapped in its own `timeout`, except the
 riscv64-nemu family: its run leg carries no outer `timeout`, and its bound is
 two-tier instead — the platform's inner NEMU timeout at `LANE_RUN_TIMEOUT` and
@@ -218,8 +250,12 @@ build/<lane>/               lane build trees
                                      (plus fw_jump.bin, built from the pinned OpenSBI)
                             riscv64-cfi: its own stage/ manifest.json and corpus; the
                                      kernel Image and fw_jump.bin are shared, read-only
-                            riscv64-nemu-cfi: its own platform/ + corpus/, seeded from
-                                     the plain lane's platform sources
+                            riscv64-cfi-zicfiss / riscv64-cfi-zicfilp: their own stage/
+                                     manifest.json and corpus under the condition's
+                                     toolchain; Image and fw_jump.bin shared, read-only
+                            riscv64-nemu-cfi and its -zicfiss/-zicfilp conditions: their
+                                     own platform/ + corpus/, seeded from the plain
+                                     lane's platform sources
                             (the image manifest lives at build/<lane>/manifest.json
                              and the staged corpus manifest at
                              build/<lane>/corpus/manifest.json — under build/,
@@ -228,7 +264,10 @@ results/<lane>/<UTC-stamp>/ results.json  results.dat  versions.txt
                             (+ variables.json on x86_64, riscv64, and the
                              aarch64 family except `aarch64-mte` — its set-var
                              producer does not survive the HWASan build;
-                             + boot.log and guest-status.txt on riscv64)
+                             + boot.log and guest-status.txt on riscv64;
+                             + lpprobe.out on riscv64-cfi-zicfilp (the probe is
+                              a qemu-family payload; the venue's zicfilp
+                              condition carries no probe)
 results/cheri/probe-<date>.json   CHERI dialect probe evidence
 build/cheri/                CHERI lane build root (sources, SDK, emulators,
                             pinned disk images, versions-spike.txt)
@@ -243,10 +282,14 @@ results/riscv64-nemu/<UTC-stamp>/   results.json  results.dat  boot.log
                              build/riscv64-nemu/platform/, its staged corpus
                              under build/riscv64-nemu/corpus/)
 results/riscv64-cfi/<UTC-stamp>/     results.json  results.dat  versions.txt
-                            boot.log  guest-status.txt  (the armed qemu variant)
+                            boot.log  guest-status.txt  (the both condition)
+results/riscv64-cfi-<condition>/<UTC-stamp>/   the same shape; zicfilp adds
+                            lpprobe.out
 results/riscv64-nemu-cfi/<UTC-stamp>/   results.json  results.dat  boot.log
                             meta.json  meta.deploy.json  versions.txt
-                            (the armed NEMU variant; same shape as its plain lane)
+                            (the both condition; same shape as its plain lane)
+results/riscv64-nemu-cfi-<condition>/<UTC-stamp>/   the venue shape
+                            (the zicfilp condition: plain interpreter, no probe)
 results/comparison-<UTC>/   comparison.json  comparison.md — the lane-comparison
                             snapshot (machine-local; see *Comparing lanes*)
 ```
@@ -256,7 +299,10 @@ of the packages above, the host `uname`, the bench checkout (`bench-head:` and
 `bench-tree:` — the commit and a dirty-aware describe; a failing `git` records an
 `unavailable` sentinel with its rc, never a value), and the run's outcome
 (`run-status: ok`, or `run-status: failed (rc=N)` from the collector's own final
-rc). On the host lanes (x86_64 and the aarch64 family) the collector treats
+rc). A condition lane's stamp also carries a `cfi-extensions:` line — the
+lane's platform CFI advertisement, verbatim from `CFI_EXTENSIONS` (`zicfiss`,
+`zicfilp` or `zicfiss,zicfilp`); the plain lanes' stamps carry no such line.
+On the host lanes (x86_64 and the aarch64 family) the collector treats
 `results.json` and `results.dat` as required and parseable — absence, emptiness
 or malformed JSON fails the collection — and `variables.json` stays optional. On
 the riscv64 lane the guest's
@@ -290,12 +336,14 @@ selected lane against the pin itself: the registry is read with
 `git show <pin>:configure.json`, so the classification source is pinned by
 construction and immune to checkout drift between the lane runs and the gate.
 The default lane set is the seven executable lanes (x86_64, the four aarch64
-variants, riscv64, riscv64-nemu); the two armed variants (`riscv64-cfi`,
-`riscv64-nemu-cfi`) and the two CHERI lanes (`cheri_riscv64`,
+variants, riscv64, riscv64-nemu); the CFI condition lanes (`riscv64-cfi` and
+`riscv64-nemu-cfi`, each with its `-zicfiss` and `-zicfilp` condition
+variants) and the two CHERI lanes (`cheri_riscv64`,
 `aarch64-morello`) are **not** in the default set — they are named explicitly
 with `--lanes` and are part of the pin-uniform set whenever they carry stamps,
 because their results are only meaningful against the same pin (the
-eleven-lane gate of the 2026-11-25 re-stamp names all five).
+2026-11-25 re-stamp's eleven-lane gate named the full non-default set
+explicitly, and so does every gate since).
 `--reference` (default `x86_64`) is the lane
 every other lane's codes are compared against; `--out` (default
 `results/comparison-<UTC>-<pid>`) is where the snapshot's `comparison.json` and
@@ -351,18 +399,18 @@ All pins live in `env.sh` only — no script hard-codes them.
 
 | Item | Pin |
 |---|---|
-| bench commit | `8d07b2a5a78638b686919d2c9390b5a7e4dfce99` — the morello-260 declaration ("Declare the held morello cfi-return-without-call outcome (260)"): one `expect-results` entry joins `cfi-return-without-call` — 260 (256+SIGILL) is Morello's own rendering of the pushed-out-frame return family (the sibling ports deliver the declared 16/266 bus-error renderings; this port dies on a raw SIGILL the case's SIGBUS trip-wire does not catch), reproducible across pins and payload generations and named site-neutrally over both stamps (the f4c916a-era `20261024T134855Z` and the 0eb79b6-era `20261124T174337Z`) — the observation the 2026-10-25 intent check held undeclared for exactly one guest-side measurement, now declared as a platform-scoped diagnostic, never a CFI delivery. Registry-only delta (corpus keys hash the macro map alone; catalog unchanged), so the eleven stamps recorded at `0eb79b6` stayed valid: the consuming env cycle pinned the declaration and re-graded all eleven stamps in the registry-only-delta evidence mode (`compare_lanes.py --registry-pin`), grading green with zero findings and exactly one verdict flip — the held row, out-of-expect → declared, whose era-registry teeth re-grade reproduced the pre-declaration grading identically on all eleven lanes (2026-11-26). Closes `declare-aarch64-morello-cfi-return`, delivered bench-side from the env repo's pending-defer envelope. Beneath it, `0eb79b6aaf4ed5b77c5c20ad858ff343f1ae003e` — the deferral-disposition batch ("Resolve six open deferrals: ARCH-forcing hoist, skip-row retirement, evidence closure"): the bench Makefile hoists both flag forcings above the first ARCH consumer (flag-only invocations compose the forced ARCH everywhere — nine mis-compositions fixed, including the morello extractor — with the lane forms verified byte-identical bench-side), and the falsified `acc-get-frame-size` skip row is retired (GET_SP_LOC exists against the pinned purecap sysroot; compile proven bench-side), which puts the record live on `cheri_riscv64` and unlocks its consumer `cfi-return-without-call` from the literal-token `-vframe-size` fallback — the bench's successor-obligation note names both records. Not a registry-only delta (the Makefile changes), so the consuming env cycle re-stamped **all eleven** lanes at the pin: the 2026-11-25 eleven-lane re-stamp — the nine established lanes record-identical to their predecessor stamps (zero result/file-size diffs, variables byte-identical where published), the two CHERI lanes' first full grading at the current registry, and the eleven-lane comparison gate (explicit `--lanes`, same-pin) green except its single pre-declared finding (morello's `cfi-return-without-call`=260 — the held-row observation, reproduced, filed bench-side for the declare-or-fix decision). Beneath it, `83bb545d194d935f655729a4ca5857c07ff8b1c5` — the scheduler-safety batch ("Bound the scheduler's argv pool and initialise read-cross-segment's tc"): `argv_conv`'s copies into the fixed 32×256 argument pool now guard `i >= 32` and `length >= 256` with the named Parse-abnormality fail-fast (exit 1, no result code minted; in-range behavior unchanged), and `mss/read-cross-segment.cpp`'s `tc` is initialised to `'?'` in the `rv = 1` house-sentinel form (it used to be read uninitialised when `des_type` fell outside its switch; scope unchanged) — registry, catalog and result-code contract untouched. Its behavioural evidence is this repository's 2026-11-24 nine-lane re-stamp: every lane record-identical to its predecessor stamp (whole documents equal minus the per-run `run-time`/`make-time` wall-clock timers, every `result` and `file-size` identical, `variables.json` byte-identical where published), the comparison gate green with identical graded counts and an identical divergence table. Beneath it, `04f880b998565138c5697ca769811113914d603b` — the registry-realignment bookkeeping; its `configure.json` is byte-identical to the realignment beneath it, `73747ad` ("Retire the defect-era qemu CFI declarations from the registry"), which retires the declaration layer of `92f7deb` (the 25 armed-qemu declarations), `216da4ee` (the 262 allocator-abort pair) and `eb19132` (the open-ended residue restatement) plus the four `1aa6928`-era sweep-row 30 predictions — 34 entries across 31 records, each proven undelivered across the eleven 2026-11-22 stamps after the healed qemu falsified the defect-era predictions, and `cfi-return-to-peer-func`'s 30/1 reworded to the class-standard truths; registry-only (corpus keys unchanged, declared-30 delivery 12/19 → 12/12), re-graded green at this pin by the evidence-mode gate (`tmp/verification/2026-11-23-env-bench-realign-gate*`). Beneath it, the correctness batch `9645e57` ("Fix five correctness deferrals: sentinel UB, dangling requires, stale declarations, redzone publication") and its adjudication amendment `eb19132` ("Declare the armed-qemu peer-func outcome structural; open the residue set"). The batch restores four `int rv = 1;` sentinels and eight dangling require references, replaces `acc-check-IBT`'s impossible 290 with the observed 99, declares `mts-write-after-free-stack`'s residue space, and makes the redzone calibration publish the matched alignment distance (`rewrite_temp_file` plus the case's match-arm rewrite) — whose behavioural evidence is this repository's 2026-11-20 re-stamp, where the published values certified unchanged on this host. The amendment retracts the qemu-side claim on `cfi-return-to-peer-func` — on qemu the g1 calibration is itself caught and publishes nothing, so the case exits 1 before staging its attack and the prior 30 was an accidental exit-path fault of the old layout (30 stays scoped to the NEMU lane, where the calibration publishes; the qemu-vs-NEMU divergence record stands) — and restates the residue set open-ended, with 120 joining 136/200/248 (a restatement the `73747ad` realignment retired). Beneath them, `92f7deb` is bench cycle 4's registry amendment, "Declare the armed CFI class's observed qemu outcomes in the registry": 25 `expect-results` declarations record what the armed RISC-V ISA-CFI class does under qemu (the calibration chain's SEGV_CPERR exit 30, the corruption families' diagnostic deaths, the rows that collapse to a declared not-demonstrated code), each stated as a qemu-platform observation, never as CFI delivery, with the qemu-vs-NEMU divergence left under adjudication. That delta is registry-only (its plan-archive files ride along): no scheduler, test or source change, so the scheduler's collapse rule leaves every lane's recorded code identical to `182652b`'s. Beneath it, `182652b` is bench cycle 3's class-gap commit: `216da4ee` fixed the CFI-class stack-offset calibration and declared the armed class's allocator aborts, `182652b` anchored that calibration at the call's return site (`lpad 0` plus 4-byte label alignment defeats a label-address scan), and its parent `2aaf895` fixed the Zicfiss self-arm lock argument (the RISC-V `PR_LOCK_SHADOW_STACK_STATUS` takes `0`). Beneath them `cbe3bf9` made the benchmark a portable core: the embedded venue (`platform/riscv64-nemu-linux/`) is gone (this repository stages every system lane's corpus itself and carries the NEMU venue package), and the CHERI/Morello build skips are declared in the tracked registry, whose `skip` rows name the arch token a record does not build on and its cause (the Morello build bakes a distinct token, so its rows cannot collide with the healthy aarch64 lanes). All nine executable lanes carry stamps on the current pin chain (the 2026-11-20 re-stamp, the riscv64 family re-stamped 2026-11-22 at the healed qemu; the 2026-11-23 evidence-mode gate re-graded all nine against the realigned registry, the registry-only deltas between their recorded pins and this one being the gate's audited `accepted_deltas`); the two CHERI lanes kept their previous-pin stamps and were excluded from the pin-uniform comparison by design at that pin (superseded 2026-11-25: the eleven-lane re-stamp at the pin above graded both CHERI lanes into the pin-uniform gate) |
+| bench commit | `8d07b2a5a78638b686919d2c9390b5a7e4dfce99` — the morello-260 declaration ("Declare the held morello cfi-return-without-call outcome (260)"): one `expect-results` entry joins `cfi-return-without-call` — 260 (256+SIGILL) is Morello's own rendering of the pushed-out-frame return family (the sibling ports deliver the declared 16/266 bus-error renderings; this port dies on a raw SIGILL the case's SIGBUS trip-wire does not catch), reproducible across pins and payload generations and named site-neutrally over both stamps (the f4c916a-era `20261024T134855Z` and the 0eb79b6-era `20261124T174337Z`) — the observation the 2026-10-25 intent check held undeclared for exactly one guest-side measurement, now declared as a platform-scoped diagnostic, never a CFI delivery. Registry-only delta (corpus keys hash the macro map alone; catalog unchanged), so the eleven stamps recorded at `0eb79b6` stayed valid: the consuming env cycle pinned the declaration and re-graded all eleven stamps in the registry-only-delta evidence mode (`compare_lanes.py --registry-pin`), grading green with zero findings and exactly one verdict flip — the held row, out-of-expect → declared, whose era-registry teeth re-grade reproduced the pre-declaration grading identically on all eleven lanes (2026-11-26). Closes `declare-aarch64-morello-cfi-return`, delivered bench-side from the env repo's pending-defer envelope. Beneath it, `0eb79b6aaf4ed5b77c5c20ad858ff343f1ae003e` — the deferral-disposition batch ("Resolve six open deferrals: ARCH-forcing hoist, skip-row retirement, evidence closure"): the bench Makefile hoists both flag forcings above the first ARCH consumer (flag-only invocations compose the forced ARCH everywhere — nine mis-compositions fixed, including the morello extractor — with the lane forms verified byte-identical bench-side), and the falsified `acc-get-frame-size` skip row is retired (GET_SP_LOC exists against the pinned purecap sysroot; compile proven bench-side), which puts the record live on `cheri_riscv64` and unlocks its consumer `cfi-return-without-call` from the literal-token `-vframe-size` fallback — the bench's successor-obligation note names both records. Not a registry-only delta (the Makefile changes), so the consuming env cycle re-stamped **all eleven** lanes at the pin: the 2026-11-25 eleven-lane re-stamp — the nine established lanes record-identical to their predecessor stamps (zero result/file-size diffs, variables byte-identical where published), the two CHERI lanes' first full grading at the current registry, and the eleven-lane comparison gate (explicit `--lanes`, same-pin) green except its single pre-declared finding (morello's `cfi-return-without-call`=260 — the held-row observation, reproduced, filed bench-side for the declare-or-fix decision). Beneath it, `83bb545d194d935f655729a4ca5857c07ff8b1c5` — the scheduler-safety batch ("Bound the scheduler's argv pool and initialise read-cross-segment's tc"): `argv_conv`'s copies into the fixed 32×256 argument pool now guard `i >= 32` and `length >= 256` with the named Parse-abnormality fail-fast (exit 1, no result code minted; in-range behavior unchanged), and `mss/read-cross-segment.cpp`'s `tc` is initialised to `'?'` in the `rv = 1` house-sentinel form (it used to be read uninitialised when `des_type` fell outside its switch; scope unchanged) — registry, catalog and result-code contract untouched. Its behavioural evidence is this repository's 2026-11-24 nine-lane re-stamp: every lane record-identical to its predecessor stamp (whole documents equal minus the per-run `run-time`/`make-time` wall-clock timers, every `result` and `file-size` identical, `variables.json` byte-identical where published), the comparison gate green with identical graded counts and an identical divergence table. Beneath it, `04f880b998565138c5697ca769811113914d603b` — the registry-realignment bookkeeping; its `configure.json` is byte-identical to the realignment beneath it, `73747ad` ("Retire the defect-era qemu CFI declarations from the registry"), which retires the declaration layer of `92f7deb` (the 25 armed-qemu declarations), `216da4ee` (the 262 allocator-abort pair) and `eb19132` (the open-ended residue restatement) plus the four `1aa6928`-era sweep-row 30 predictions — 34 entries across 31 records, each proven undelivered across the eleven 2026-11-22 stamps after the healed qemu falsified the defect-era predictions, and `cfi-return-to-peer-func`'s 30/1 reworded to the class-standard truths; registry-only (corpus keys unchanged, declared-30 delivery 12/19 → 12/12), re-graded green at this pin by the evidence-mode gate (`tmp/verification/2026-11-23-env-bench-realign-gate*`). Beneath it, the correctness batch `9645e57` ("Fix five correctness deferrals: sentinel UB, dangling requires, stale declarations, redzone publication") and its adjudication amendment `eb19132` ("Declare the armed-qemu peer-func outcome structural; open the residue set"). The batch restores four `int rv = 1;` sentinels and eight dangling require references, replaces `acc-check-IBT`'s impossible 290 with the observed 99, declares `mts-write-after-free-stack`'s residue space, and makes the redzone calibration publish the matched alignment distance (`rewrite_temp_file` plus the case's match-arm rewrite) — whose behavioural evidence is this repository's 2026-11-20 re-stamp, where the published values certified unchanged on this host. The amendment retracts the qemu-side claim on `cfi-return-to-peer-func` — on qemu the g1 calibration is itself caught and publishes nothing, so the case exits 1 before staging its attack and the prior 30 was an accidental exit-path fault of the old layout (30 stays scoped to the NEMU lane, where the calibration publishes; the qemu-vs-NEMU divergence record stands) — and restates the residue set open-ended, with 120 joining 136/200/248 (a restatement the `73747ad` realignment retired). Beneath them, `92f7deb` is bench cycle 4's registry amendment, "Declare the armed CFI class's observed qemu outcomes in the registry": 25 `expect-results` declarations record what the armed RISC-V ISA-CFI class does under qemu (the calibration chain's SEGV_CPERR exit 30, the corruption families' diagnostic deaths, the rows that collapse to a declared not-demonstrated code), each stated as a qemu-platform observation, never as CFI delivery, with the qemu-vs-NEMU divergence left under adjudication. That delta is registry-only (its plan-archive files ride along): no scheduler, test or source change, so the scheduler's collapse rule leaves every lane's recorded code identical to `182652b`'s. Beneath it, `182652b` is bench cycle 3's class-gap commit: `216da4ee` fixed the CFI-class stack-offset calibration and declared the armed class's allocator aborts, `182652b` anchored that calibration at the call's return site (`lpad 0` plus 4-byte label alignment defeats a label-address scan), and its parent `2aaf895` fixed the Zicfiss self-arm lock argument (the RISC-V `PR_LOCK_SHADOW_STACK_STATUS` takes `0`). Beneath them `cbe3bf9` made the benchmark a portable core: the embedded venue (`platform/riscv64-nemu-linux/`) is gone (this repository stages every system lane's corpus itself and carries the NEMU venue package), and the CHERI/Morello build skips are declared in the tracked registry, whose `skip` rows name the arch token a record does not build on and its cause (the Morello build bakes a distinct token, so its rows cannot collide with the healthy aarch64 lanes). Every executable lane carries stamps on the current pin chain (the 2026-11-20 re-stamp, the riscv64 family re-stamped 2026-11-22 at the healed qemu; the 2026-11-23 evidence-mode gate re-graded the then-nine lanes against the realigned registry, the registry-only deltas between their recorded pins and this one being the gate's audited `accepted_deltas`); the two CHERI lanes kept their previous-pin stamps and were excluded from the pin-uniform comparison by design at that pin (superseded 2026-11-25: the eleven-lane re-stamp at the pin above graded both CHERI lanes into the pin-uniform gate). The 2026-11-26 granular-CFI cycle added the four per-condition riscv64 lanes (see the lane bullets), stamped at this pin |
 | NEMU | `../NEMU` @ `ae1ec3cd869b9c5e1783af691538d5c26f37ee55` — the workspace checkout; `NEMU_DIR`/`NEMU_BIN` are a relative-default pair, and the binary's sha256 is recorded and compared run-to-run, **not** pinned |
 | NEMU-cfi | `../NEMU-cfi` @ `668eb688a7478fa8863220d8f81033ed786f6bb9` (NEMU master plus the Zicfiss/Zicfilp implementation, CFI-verified by the workspace's research cycles) — the `riscv64-nemu-cfi` lane's interpreter; `NEMU_CFI_DIR`/`NEMU_CFI_BIN` are a relative-default pair and the binary's sha256 **is** pinned (`NEMU_CFI_BIN_SHA256`) |
 | NEMU venue inputs | workload-builder `b7c321dec6ad6f4c78abcaefc722b59b4043503c`, OpenSBI `cbf9f6734dd85a982c63e3cb5db7ffe09da839ca`, LibCheckpointAlpha `5169da768d18f4682a489eaabe7c071df6d6ef88` — the absorbed image builder's upstream sources, one pin per input in `env.sh` |
 | riscv64 toolchain | `riscv64-linux-gnu-{g++-13,gcc-13,as,objdump}` (Ubuntu gcc-13 cross 13.4.0) — the plain lanes |
-| riscv64 CFI toolchain | `riscv64-unknown-linux-gnu-{gcc,g++,as,objdump}` (GCC 16.1.0, `RISCV64_GNU_PREFIX=../riscv/bin/…`) — the guest kernel and the two CFI variant lanes |
+| riscv64 CFI toolchain | `riscv64-unknown-linux-gnu-{gcc,g++,as,objdump}` (GCC 16.1.0, `RISCV64_GNU_PREFIX=../riscv/bin/…`) — the guest kernel, the armed CFI conditions (`zicfiss`/`both`) and the LP probe |
 | aarch64 toolchain / sysroot | `aarch64-linux-gnu-{g++-13,gcc-13,as,objdump}`, `/usr/aarch64-linux-gnu` |
 | QEMU (riscv64 system lanes) | source-built **11.1.3** — `QEMU_PIN_VERSION_RISCV64=11.1.3`, `QEMU_SYSTEM_RISCV64=build/qemu-11.1.3/build/qemu-system-riscv64`. Built once from the release tarball (sha256-pinned in `env.sh`'s provenance comment) with `--enable-virtfs --enable-attr` (virtfs/9p is a hard requirement of the lanes' result extraction — see Prerequisites). The binary's sha256 is recorded per stamp (the stamp's `# emulator` section) and compared run-to-run, **not** pinned — build paths embed. Why source-built: QEMU ≤11.1.0's RISC-V translator poisons the translation block's `pc_save` on every *successful* `sspopchk` under CF_PCREL (upstream #4118, fixed by `6187f92`, first carried by 11.1.1), and the distro 10.2.1 package can never receive the fix — the defect produced the entire qemu-side half of the armed class's qemu↔NEMU divergence (see *Known caveats*). Why the split: the defect is riscv-translator-only, so `qemu-aarch64` is untouched and the aarch64 family stays on the distro binary |
 | QEMU (aarch64 family) | distro 10.2.1 (`qemu-aarch64` via the qemu-user packages; `QEMU_PIN_VERSION`) — unchanged by the riscv64 pin split |
-| QEMU CPU models | riscv64 `rva23s64` (`-M virt`, 256 MiB, the built `build/riscv64/fw_jump.bin`); `riscv64-cfi` `rva23s64,zicfiss=on,zicfilp=on` (RVA23 does not include the CFI extensions, and QEMU only advertises them as opt-in properties — measured: the base profile emits a guest DT with zero `zicfiss`/`zicfilp` hits, the property form two); the aarch64 `pa`, `bti` and `mte` lanes each request `QEMU_CPU=max` (under three per-lane names in `env.sh`) — the venue's default model **plus** PAuth (`max` is *not* the default: left unset, this `qemu-aarch64` behaves as `max,pauth=off`, byte-identical HWCAP). The `pa` request is load-bearing (its `retaa` epilogue SIGILLs without FEAT_PAuth) and so is the `bti` request at this pin (the bti class's `-march=armv8.5-a` implies PAuth, and the bench's `STRIP_PAC()` compiles to `xpaci`, which traps without FEAT_PAuth) — see *Known caveats* |
+| QEMU CPU models | riscv64 `rva23s64` (`-M virt`, 256 MiB, the built `build/riscv64/fw_jump.bin`); the riscv64 CFI conditions compose from `QEMU_CPU_RISCV64_CFI_BASE=rva23s64` plus one `,<token>=on` per `CFI_EXTENSIONS` token in carrier order — `zicfiss` → `rva23s64,zicfiss=on`, `zicfilp` → `rva23s64,zicfilp=on`, both → `rva23s64,zicfiss=on,zicfilp=on` (byte-identical to the bare pin it replaced; RVA23 does not include the CFI extensions, and QEMU only advertises them as opt-in properties — measured: the base profile emits a guest DT with zero `zicfiss`/`zicfilp` hits, the property form two); the aarch64 `pa`, `bti` and `mte` lanes each request `QEMU_CPU=max` (under three per-lane names in `env.sh`) — the venue's default model **plus** PAuth (`max` is *not* the default: left unset, this `qemu-aarch64` behaves as `max,pauth=off`, byte-identical HWCAP). The `pa` request is load-bearing (its `retaa` epilogue SIGILLs without FEAT_PAuth) and so is the `bti` request at this pin (the bti class's `-march=armv8.5-a` implies PAuth, and the bench's `STRIP_PAC()` compiles to `xpaci`, which traps without FEAT_PAuth) — see *Known caveats* |
 | riscv64 firmware | OpenSBI v1.9 `cbf9f6734dd85a982c63e3cb5db7ffe09da839ca`, built as a generic `fw_jump` into `build/riscv64/fw_jump.bin` and booted by both riscv64 lanes — it advertises the SBI FWFT LANDING_PAD + SHADOW_STACK features user-mode CFI needs, which QEMU's bundled firmware does not |
-| guest kernel | Linux 7.3.4 (kernel.org tarball, sha256-verified) — the 7.x line is the first with `CONFIG_RISCV_USER_CFI`; one lane-agnostic config serves all four riscv64-family lanes |
+| guest kernel | Linux 7.3.4 (kernel.org tarball, sha256-verified) — the 7.x line is the first with `CONFIG_RISCV_USER_CFI`; one lane-agnostic config serves every qemu/venue riscv64 lane (each venue lane builds its own per-lane Image from the shared tarball and config) |
 | busybox | 1.36.1 (static, sha256-verified) |
 | cheribuild | `db2f0360381e5fa2d50379e92ad119bb98db25c4` |
 | CHERI QEMU | `CHERI-Alliance/qemu` @ `32bf55e2965dcdcfb0139d209e7a7b9dd1314583` — targets `riscv64xcheri-softmmu,morello-softmmu` (QEMU 7.2.0) |
@@ -591,7 +639,7 @@ corpus without adding isolation first.
   "at `f4c916a`", "`47d6f9d`" or the pins between has been re-derived or is
   explicitly dated to
   those eras; the lane-comparison snapshot is the measure-on-demand record of
-  how the eleven lanes classify at the current pin.
+  how the lanes classify at the current pin.
 - **The armed class's qemu-side profile was a QEMU translator defect and is
   healed at the 2026-11-22 pin.** Every corpus
   binary of the CFI class arms a shadow stack at startup, so the armed lanes
@@ -626,7 +674,7 @@ corpus without adding isolation first.
   `CONFIG_RISCV_USER_CFI`, the self-arm blob's lock and `ssrdp` readback, and the
   GCC 16 corpus all verify. Compare the armed lanes against each other and
   against their plain counterparts, never as a pass/fail gate against the
-  seven-lane baseline.
+  default-lane baseline.
 - **Recorded codes are not universally stable run-to-run.** One record
   remains a measured mover: the aarch64 `pa` lane's
   `cfi-return-to-instruction-in-stack`, which delivered the registry's PAuth
@@ -646,7 +694,22 @@ corpus without adding isolation first.
   scheduler's collapse rule cannot absorb this: a mover is a single-run
   record whose value comes from the death path itself, not from a
   chosen observation. Compare stamps on the gate's classification (per-record
-  `clean`/`declared`/out-of-expect), not on raw code equality.
+  `clean`/`declared`/out-of-expect), not on raw code equality. The armed
+  lanes' `cfi-return-to-parent-non-call-site-by-vfunc` is the second
+  exception-class record, carved 2026-11-27 on a measured mechanism: its
+  recorded value stepped 1 → 0 at the bench-pin boundary `0eb79b6` →
+  `8d07b2a5` — an epoch-level runtime-manifestation step, not jitter (a
+  second independent run at the same pin reproduces 0; every pre-boundary
+  armed stamp across eight pins reads 1) and not a code change (the executing
+  bytes — the vfunc unit, the cross scheduler, `libcfi.so` — are
+  sha256-identical across both pins and the bench delta is registry-only).
+  The old epoch's payload sizes 1–3 exited 30 (an undeclared BCFI
+  shadow-stack catch) and collapsed to the declared 1; the new epoch's size 1
+  dies with the declared raw SIGSEGV 267 and size 2 completes. The record's
+  own registry comment declares it structurally loose in lane mode (a
+  collapse-rule record, the same family as the carve-out above), and
+  shadow-stack enforcement stayed intact across the step (the code-30 record
+  set unchanged).
 - **`riscv64-cfi` and `riscv64-nemu-cfi` stage byte-identical corpus binaries
   and, since the healed 2026-11-22 pin, record identical codes.** The
   defect-era divergence — the qemu variant trapping records the NEMU variant
@@ -656,6 +719,27 @@ corpus without adding isolation first.
   11.1.3 upgrade), and the healed stamps are record-for-record identical
   across the two lanes. Any future divergence between the two armed lanes is
   a measurement worth investigating, not a lane failure.
+- **The CFI condition matrix is a re-partition, not a new measurement
+  surface.** Measured 2026-11-27 across the four condition boots: the
+  zicfiss-only condition is record-identical to the both condition at the same
+  pin on both venues (246 records each), and the zicfilp-only condition is
+  record-identical to its plain lane — a zicfilp-only advertisement does not
+  move plain-class records, and it boots the plain pinned NEMU interpreter
+  cleanly (the measured 2026-11-17 boot panic is scoped to an advertisement
+  naming `zicfiss` in front of an interpreter without the `ssp` CSR). The one
+  deliberate addition is the qemu zicfilp lane's LP-readiness probe
+  (`lpprobe.out`): the kernel LP prctl (`PR_GET_CFI`/`PR_SET_CFI`, selector
+  `PR_CFI_BRANCH_LANDING_PADS`) measured **GO(FCFI)** at stamp
+  `20261126T232958Z` — the kernel arms landing pads via one
+  `PR_SET_CFI(ENABLE|LOCK)` call on a zicfilp-only advertisement and enforces
+  them (the uninstrumented probe child dies `SEGV_CPERR`, code `0xa`, at its
+  first lpad-less indirect call — glibc's ifunc'd `__strlen_vector` — which is
+  the enforcement proof; no record can follow the arming call in an
+  uninstrumented process, so the probe's chain fingerprint asserts the
+  reachable lines plus the boot.log code, never the post-arm records). That
+  readiness fact is the bench successor's gating fact
+  (`tmp/plans/2026-11-26-bench-lp-enabled-class.md`, gated on it plus its own
+  musl gate).
 - **`.claude/` is machine-local and ignored wholesale.** Agent-tooling
   configuration in the repo root is machine-local by the 2026-10-24 policy:
   `.gitignore` covers it alongside `build/`, `results/` and `tmp/`. Unlike the

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-11-25">
+    <meta name="last-modified" content="2026-11-27">
     <title>Architecture | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -20,7 +20,13 @@
             (<code>make ARCH=&lt;lane&gt; …</code>); it reads the few values its
             recipes need from <code>env.sh</code> and dispatches to
             <code>scripts/&lt;lane&gt;/</code> (the x86_64 lane is implemented inline in
-            the Makefile). The benchmark submodule is the
+            the Makefile). The riscv64 families' CFI dimension is a <em>valued</em>
+            flag: <code>enable_riscv64_cfi=&lt;zicfiss|zicfilp|both&gt;</code>
+            (<code>=yes</code> aliases <code>both</code>) is validated at dispatch
+            and decomposed into the lane name, the bench-class carrier
+            (<code>ENABLE_FLAG</code>, empty for the zicfilp-only condition) and the
+            advertisement carrier (<code>CFI_EXTENSIONS</code>, forwarded only when
+            non-empty) before any recipe runs. The benchmark submodule is the
             shared resource every lane mutates in turn — which is why every lane
             entry point takes a lock.
         </p>
@@ -109,15 +115,23 @@
         <p>
             The build-class flags ride the same path. <code>--enable-flag</code> is
             accepted only as <code>enable_aarch64_morello</code> (for
-            <code>aarch64-morello</code>) or <code>enable_riscv64_cfi</code> (for
-            <code>riscv64-cfi</code> and <code>riscv64-nemu-cfi</code>), and an
-            empty value is a usage error. The flag is exported into the corpus
+            <code>aarch64-morello</code>) or <code>enable_riscv64_cfi</code> (for an
+            armed riscv64 condition — <code>riscv64-cfi</code>,
+            <code>riscv64-nemu-cfi</code> and their <code>-zicfiss</code>
+            variants), and an empty value is a usage error. The zicfilp-only
+            condition lanes legitimately carry <em>no</em> flag at all — the
+            Makefile composes <code>ENABLE_FLAG</code> per condition and the lane
+            scripts cross-check it against the lane name — which is an absence,
+            not that error. The flag is exported into the corpus
             invocation's <em>environment</em>, because the runner's child makes take
             no command-line flags; the staging script's own two host-side makes
             therefore drop it by name (<code>env -u MAKEFLAGS -u MFLAGS -u ARCH -u
             enable_riscv64_cfi</code>), or the bench Makefile's guard would kill
-            them. The two CFI variants then select the GCC 16 toolchain, a
-            lane-keyed corpus tree, and — at run time — a CFI-advertising platform.
+            them. The armed conditions then select the GCC 16 toolchain, a
+            lane-keyed corpus tree, and — at run time — a CFI-advertising platform
+            composed from <code>CFI_EXTENSIONS</code>; the zicfilp-only conditions
+            keep the plain class under their zicfilp-only advertisement (plus, on
+            the qemu lane, the LP-readiness probe payload).
         </p>
         <p>
             The same discipline governs every lane's cleanup: the venue builds its
@@ -198,7 +212,7 @@
         </p>
     </main>
     <footer>
-        <p>Last updated: 2026-11-25 — keep in sync with the <code>Makefile</code>
+        <p>Last updated: 2026-11-27 — keep in sync with the <code>Makefile</code>
             and <code>scripts/</code>.</p>
     </footer>
 </body>

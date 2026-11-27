@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-11-25">
+    <meta name="last-modified" content="2026-11-27">
     <title>Documentation | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -62,11 +62,16 @@
                 <td><code>results/riscv64/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>
-                <td><code>riscv64-cfi</code></td>
-                <td>The armed variant of <code>riscv64</code>: the bench's RISC-V
-                    ISA-CFI build class (GCC 16) on a CFI-advertising CPU
-                    (<code>rva23s64,zicfiss=on,zicfilp=on</code>)</td>
-                <td><code>results/riscv64-cfi/&lt;stamp&gt;/</code></td>
+                <td><code>riscv64-cfi</code>, <code>-cfi-zicfiss</code>,
+                    <code>-cfi-zicfilp</code></td>
+                <td>CFI condition variants of <code>riscv64</code>, selected with
+                    <code>enable_riscv64_cfi=&lt;zicfiss|zicfilp|both&gt;</code>:
+                    armed build class + advertisement per condition (both keeps the
+                    bare name and the
+                    <code>rva23s64,zicfiss=on,zicfilp=on</code> CPU); the
+                    zicfilp-only condition runs the plain class plus the
+                    LP-readiness probe</td>
+                <td><code>results/riscv64-cfi[-&lt;condition&gt;]/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>
                 <td><code>riscv64-nemu</code></td>
@@ -76,11 +81,13 @@
                 <td><code>results/riscv64-nemu/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>
-                <td><code>riscv64-nemu-cfi</code></td>
-                <td>The armed variant of <code>riscv64-nemu</code>: the CFI build
-                    class on the CFI-verified NEMU checkout, with a venue DTS that
-                    advertises Zicfilp/Zicfiss</td>
-                <td><code>results/riscv64-nemu-cfi/&lt;stamp&gt;/</code></td>
+                <td><code>riscv64-nemu-cfi</code>, <code>-cfi-zicfiss</code>,
+                    <code>-cfi-zicfilp</code></td>
+                <td>The same condition matrix on the NEMU venue: the
+                    CFI-verified NEMU checkout for <code>zicfiss</code>/<code>both</code>,
+                    the plain interpreter for <code>zicfilp</code>; the venue DTS
+                    advertises exactly the condition's extension list</td>
+                <td><code>results/riscv64-nemu-cfi[-&lt;condition&gt;]/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>
                 <td><code>cheri_riscv64</code></td>
@@ -107,7 +114,7 @@
         </ul>
     </main>
     <footer>
-        <p>Last updated: 2026-11-25</p>
+        <p>Last updated: 2026-11-27</p>
     </footer>
 </body>
 </html>
