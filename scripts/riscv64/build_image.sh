@@ -10,12 +10,14 @@ set -euo pipefail
 #   2. stages the corpus with scripts/common/stage_corpus.sh (the tracked
 #      registry verbatim + the runner's corpus-keyed units + the registry's
 #      side files + the declared support files + the verified manifest);
-#      the ARMED conditions (riscv64-cfi / riscv64-cfi-zicfiss) stage through
-#      the bench's CFI build class - --enable-flag enable_riscv64_cfi - and
-#      build with the GCC 16 toolchain, which covers EVERY consumer below
-#      (shim, scheduler build, crt1.o baseline, glibc closure); the zicfilp
-#      condition runs the PLAIN gcc-13 corpus and derives its toolchain from
-#      the same lane case (CORPUS_TOOLCHAIN);
+#      The GCC 16 conditions (riscv64-cfi / riscv64-cfi-zicfiss AND the
+#      zicfilp LP class) stage through the bench's CFI build class -
+#      --enable-flag enable_riscv64_cfi, whose VALUE (yes|zicfilp) the staging
+#      orchestrator derives from the lane - and build with the GCC 16 toolchain,
+#      which covers EVERY consumer below (shim, scheduler build, crt1.o
+#      baseline, glibc closure); the zicfilp LP class additionally consumes the
+#      env-owned musl-CFI staging (staged by stage_musl_cfi.sh, verified here);
+#      only the plain riscv64 lane runs the gcc-13 class;
 #   3. cross-builds the scheduler (run-test) and lib/common/libcfi.so with
 #      `make -B` (GNU make does not rebuild on variable changes alone), always
 #      with the bench's ARCH=riscv64 token;
@@ -65,7 +67,7 @@ case "$LANE" in
   riscv64)             EXPECT_FLAG="" ;;
   riscv64-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
   riscv64-cfi-zicfiss) EXPECT_FLAG=enable_riscv64_cfi ;;
-  riscv64-cfi-zicfilp) EXPECT_FLAG="" ;;
+  riscv64-cfi-zicfilp) EXPECT_FLAG=enable_riscv64_cfi ;;
 esac
 [ "${ENABLE_FLAG:-}" = "$EXPECT_FLAG" ] ||
   die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=${LANE%%-cfi*} enable_riscv64_cfi=<zicfiss|zicfilp|both> deploy selects a condition variant)"
@@ -82,18 +84,16 @@ esac
 [ "${CFI_EXTENSIONS:-}" = "$want_ext" ] ||
   die "CFI_EXTENSIONS='${CFI_EXTENSIONS:-}' does not match lane $LANE (expected '$want_ext')"
 
-# The corpus toolchain per condition: the ARMED class (zicfiss and both) builds
-# with the GCC 16 pin (gcc-13 emits no lpad/sspush), set ONCE here so every
-# consumer below inherits it: the shim call, the scheduler/libcfi cross build,
-# the crt1.o baseline and the glibc NEEDED/PT_INTERP closure.  The zicfilp-only
-# condition runs the PLAIN gcc-13 corpus (the bench successor's LP-enabled class
-# does not exist yet), so its records compare to the plain lane's - D0's
-# identity requirement.
+# The corpus toolchain per condition: every condition lane builds with the GCC
+# 16 pin (gcc-13 emits no lpad/sspush and cannot build the LP musl-CFI class),
+# set ONCE here so every consumer below inherits it: the shim call, the
+# scheduler/libcfi cross build, the crt1.o baseline and the glibc
+# NEEDED/PT_INTERP closure.  Only the plain lane runs the gcc-13 class.
 SHARED="$ROOT/$BUILD_DIR/riscv64"
 case "$LANE" in
-  riscv64)                         CORPUS_TOOLCHAIN=gcc13 ;;
-  riscv64-cfi|riscv64-cfi-zicfiss) CORPUS_TOOLCHAIN=gcc16 ;;
-  riscv64-cfi-zicfilp)             CORPUS_TOOLCHAIN=gcc13 ;;
+  riscv64)                                    CORPUS_TOOLCHAIN=gcc13 ;;
+  riscv64-cfi|riscv64-cfi-zicfiss)            CORPUS_TOOLCHAIN=gcc16 ;;
+  riscv64-cfi-zicfilp)                        CORPUS_TOOLCHAIN=gcc16 ;;
   *) die "lane '$LANE' has no corpus-toolchain case" ;;
 esac
 if [ "$CORPUS_TOOLCHAIN" = gcc16 ]; then
@@ -182,9 +182,15 @@ trap cleanup EXIT
   die "$BUSYBOX_ROOT/bin/busybox missing - run make ARCH=riscv64 deploy first (scripts/riscv64/build_busybox.sh stages the shared busybox root)"
 
 # ---- corpus (tracked registry verbatim + keyed units + side/support files) ----
-# The armed conditions stage through the bench class flag; the zicfilp-only
-# condition forwards none (plain class).  The staging orchestrator keys its own
-# scratch tree on the lane name.
+# Every condition lane stages through the bench class flag (whose VALUE the
+# orchestrator derives); the LP (zicfilp) class also needs the env-owned
+# musl-CFI staging, which this deploy VERIFIES (never builds - an inner
+# MUSL_CFI_BUILD_TIMEOUT body cannot fire inside the outer LANE_DEPLOY_TIMEOUT
+# wrapper; the standalone staging leg builds it).  The staging orchestrator
+# keys its own scratch tree on the lane name.
+if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+  bash "$ROOT/scripts/riscv64/stage_musl_cfi.sh" --verify
+fi
 STAGE_ARGS=("$LANE" "$CORPUS")
 [ -z "$EXPECT_FLAG" ] || STAGE_ARGS+=(--enable-flag "$EXPECT_FLAG")
 bash "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}"
@@ -193,16 +199,14 @@ bash "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}"
 # Without an inherited lock fd 9 IS this script's lock and stays open to exit.
 if [ "$LOCK_INHERITED" = 1 ]; then exec 9>&-; fi
 if [ "$LANE" = riscv64-cfi-zicfilp ]; then
-  # The zicfilp-only lane's corpus must be the plain gcc-13 build: an
-  # accidentally-armed corpus must not pass as plain (mirrors prepare.sh's GCC
-  # 16 assert for the armed lanes).  The staged manifest records the compiler
-  # version line, and the gcc-13 line names the riscv64-linux-gnu triple.
-  corpus_toolchain=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("toolchain") or "")' "$CORPUS/manifest.json") ||
-    die "cannot read $CORPUS/manifest.json"
-  case "$corpus_toolchain" in
-    *riscv64-linux-gnu*) ;;
-    *) die "the staged corpus was not built by the plain gcc-13 toolchain (manifest toolchain='$corpus_toolchain') - the zicfilp-only lane runs the plain class" ;;
-  esac
+  # The LP class identity, asserted on the staged binaries (not on any sys_info,
+  # which carries no compile flags): every enumerated unit is fully static
+  # (no PT_INTERP, no NEEDED), carries the zicfilp ISA tag, and every cfi-*
+  # unit is a pure-LP lpad census (lpad present, sspush/sspopchk absent) -
+  # the static shape + -fcf-protection=branch signature.  An accidentally
+  # dynamic or shadow-stack corpus must not pass as the LP class.
+  bash "$ROOT/scripts/riscv64/assert_lp_class.sh" \
+    "$CORPUS/test" "$CORPUS/manifest.json" "$RISCV64_OBJDUMP" "$READELF"
 fi
 
 # ---- scheduler + libcfi, cross-built with -B ----
@@ -266,12 +270,16 @@ case "$CPU_BASE" in
   rva23s64|rva23u64) ;;
   *) die "CPU model $CPU_REQ (profile base $CPU_BASE) is not an RVA23 profile model - the pinned toolchain's glibc baseline is RVA23U64, so the -cpu pin must be rva23s64 (or the rva23u64 fallback)" ;;
 esac
-# The armed class's own ISA additions: the GCC 16 toolchain's crt1.o baseline
-# does not carry them, but every class-built ELF's Tag_RISCV_arch does
-# (measured).  The plain-class conditions (gcc-13 corpus) need none.  Anything
-# outside both sets still dies.
+# The class's own ISA additions: the GCC 16 toolchain's crt1.o baseline does
+# not carry them, but every class-built ELF's Tag_RISCV_arch does (measured).
+# The armed classes (zicfiss/both) allowlist zicfilp/zicfiss/zimop; the zicfilp
+# LP class is -march=rv64gc_zicfilp -fcf-protection=branch only, so its
+# allowlist is ` zicfilp ` alone (a stray sspush/zimop tag is a class defect).
+# The plain gcc-13 lane needs none.  Anything outside the lane's set still dies.
 CLASS_EXTS=""
-if [ "$CORPUS_TOOLCHAIN" = gcc16 ]; then CLASS_EXTS=" zicfilp zicfiss zimop "; fi
+if [ "$CORPUS_TOOLCHAIN" = gcc16 ]; then
+  if [ "$LANE" = riscv64-cfi-zicfilp ]; then CLASS_EXTS=" zicfilp "; else CLASS_EXTS=" zicfilp zicfiss zimop "; fi
+fi
 CRT1=$("$RISCV64_CC" -print-file-name=crt1.o)
 [ -f "$CRT1" ] || die "cannot resolve crt1.o via $RISCV64_CC -print-file-name (got '$CRT1')"
 BASELINE_TAG=$("$READELF" -A "$CRT1" | sed -n 's/.*Tag_RISCV_arch: *"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p')
@@ -441,6 +449,22 @@ find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 # NOT silenced: they reach the deploy log.
 ( cd "$STAGE" && find . | LC_ALL=C sort | cpio -o -H newc --reproducible --owner=0:0 ) > "$CPIO"
 [ -s "$CPIO" ] || die "rootfs.cpio is empty"
+
+# ---- LP fit assert (zicfilp lane only): the static corpus fits the raised -m ----
+# The initramfs stays resident while the kernel unpacks it, so the boot's peak
+# memory is ~2x the archive plus the kernel Image; bound that against the LP
+# lane's QEMU_MEM_RISCV64_ZICFILP (MB) byte size with 1/8 headroom.  An
+# oversized corpus becomes a fast deploy refusal here instead of an OOM boot
+# (the fit bound is calibrated from the first LP boots' observed peak).
+if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+  # QEMU_MEM_RISCV64_ZICFILP is the MB pin; the byte bound is mb * 1024 * 1024 * 7 / 8
+  mem_bytes=$(( QEMU_MEM_RISCV64_ZICFILP * 1024 * 1024 ))
+  cpio_bytes=$(stat -c%s "$CPIO")
+  image_bytes=$(stat -c%s "$IMAGE")
+  if [ $(( 2 * cpio_bytes + image_bytes )) -ge $(( mem_bytes * 7 / 8 )) ]; then
+    die "the LP corpus does not fit: 2*cpio (${cpio_bytes}B) + Image (${image_bytes}B) exceeds 7/8 of QEMU_MEM_RISCV64_ZICFILP=${QEMU_MEM_RISCV64_ZICFILP} MB (${mem_bytes}B) - raise the pin from measured evidence; never loosen the fit"
+  fi
+fi
 
 # ---- image manifest (sha256s + pins) ----
 python3 - "$MANIFEST" "$LANE" "$IMAGE" "$CPIO" "$CORPUS/manifest.json" "$CPU_REQ" <<'PY'

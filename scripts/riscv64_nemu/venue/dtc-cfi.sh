@@ -8,10 +8,23 @@ set -euo pipefail
 # (dts_generate_template in scripts/dts-config.sh), so a patch applied to the
 # template file never survives to the compile.  The compile itself is the
 # venue's documented hook - build-firmware-linux.sh takes DTC from the
-# environment - so this wrapper rewrites the .dts it is handed (appending the
-# condition's extensions to riscv,isa-extensions and to the riscv,isa string)
-# and runs the real dtc on the patched copy.  Env-side by design: the
+# environment - so this wrapper rewrites the .dts it is handed IN PLACE
+# (appending the condition's extensions to riscv,isa-extensions and to the
+# riscv,isa string) and runs the real dtc on that same file.  In-place is the
+# only ordering that satisfies both the compile AND workload-builder's
+# check_dtb_memory_layout, which reads the SAME on-disk .dts AFTER the compile
+# (build-firmware-linux.sh:273) and would refuse an initramfs past the
+# unpatched memory end; the template is regenerated every build, so the
+# mutation carries no cross-run staleness.  Env-side by design: the
 # workload-builder pin stays frozen.
+#
+# The zicfilp LP class additionally needs a LARGER memory node than the default
+# 0x8000000 (128 MiB): the fully static corpus (~150-260 MB) would die in the
+# initramfs load/unpack path.  STRICTLY gated on CFI_EXTENSIONS exactly
+# `zicfilp` (the interposer runs for EVERY condition lane, so an unguarded
+# patch would repoint the zicfiss/both lanes' DTs and break the six classical
+# re-stamp lanes' memory invariance): the memory@ node's reg size is rewritten
+# to NEMU_VENUE_ZICFILP_MEM_SIZE in place, ahead of the layout check above.
 #
 # The advertisement list is CFI_EXTENSIONS (exported by the lane prepare
 # script, cross-checked against the lane name): zicfiss, zicfilp, or
@@ -54,20 +67,21 @@ while [ $# -gt 0 ]; do
     -o|-i|-d) args+=("$1" "${2:?}"); shift 2 ;;
     -*)       args+=("$1"); shift ;;
     *)
-      if [ -f "$1" ]; then input=$1; args+=("__INPUT__"); else args+=("$1"); fi
+      if [ -f "$1" ]; then input=$1; args+=("$1"); else args+=("$1"); fi
       shift ;;
   esac
 done
 [ -n "$input" ] || { echo "dtc-cfi: no input .dts in the dtc argument list" >&2; exit 1; }
 
-patched=$(mktemp)
-trap 'rm -f "$patched"' EXIT
-
-python3 - "$input" "$patched" <<'PY'
+# In-place rewrite of $input (the advertisement always; the memory node for the
+# zicfilp LP class only), then the real dtc compiles the SAME file so
+# workload-builder's later read of it sees the patch.
+python3 - "$input" <<'PY'
 import os, re, sys
 
-src, dst = sys.argv[1:3]
+src = sys.argv[1]
 ext_env = os.environ.get("CFI_EXTENSIONS", "")
+is_lp = ext_env == "zicfilp"
 
 # The advertisement is the condition's list.  The canonical venue append order
 # is zicfilp before zicfiss (the boot-proven compiled spelling), applied here
@@ -105,11 +119,29 @@ text, n_isa = re.subn(r'(riscv,isa\s*=\s*)"([^"]*)"', add_legacy, text, count=1)
 if n_isa != 1:
     sys.exit("dtc-cfi: the DTS carries no riscv,isa string (cannot advertise the condition's extensions)")
 
-with open(dst, "w", encoding="utf-8") as fh:
+# The LP class's raised memory node, STRICTLY gated on CFI_EXTENSIONS=zicfilp.
+# address-cells=2 size-cells=2: keep the memory@ node's base (cells 0,1) and
+# rewrite its size (cells 2,3) to NEMU_VENUE_ZICFILP_MEM_SIZE.
+if is_lp:
+    newsize = int(os.environ.get("NEMU_VENUE_ZICFILP_MEM_SIZE", "0"), 0)
+    if newsize <= 0:
+        sys.exit("dtc-cfi: the zicfilp lane needs NEMU_VENUE_ZICFILP_MEM_SIZE set (got %r)" % os.environ.get("NEMU_VENUE_ZICFILP_MEM_SIZE"))
+    def patch_mem(match):
+        node = match.group(0)
+        def reg_sub(rm):
+            cells = re.findall(r'0x[0-9a-fA-F]+|\d+', rm.group(1))
+            if len(cells) < 4:
+                return rm.group(0)
+            hi = (newsize >> 32) & 0xffffffff
+            lo = newsize & 0xffffffff
+            return 'reg = <%s %s 0x%x 0x%x>' % (cells[0], cells[1], hi, lo)
+        return re.sub(r'reg\s*=\s*<([^>]+)>', reg_sub, node, count=1)
+    text, n_mem = re.subn(r'[A-Za-z0-9,_-]*memory(?:@[^{]*)?\s*\{[^}]*\};', patch_mem, text, count=1)
+    if n_mem != 1:
+        sys.exit("dtc-cfi: the DTS carries no memory node (cannot raise the zicfilp LP class's boot memory)")
+
+with open(src, "w", encoding="utf-8") as fh:
     fh.write(text)
 PY
 
-for i in "${!args[@]}"; do
-  [ "${args[$i]}" = "__INPUT__" ] && args[$i]=$patched
-done
 exec "$real_dtc" "${args[@]}"

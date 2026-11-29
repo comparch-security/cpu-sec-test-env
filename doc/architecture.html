@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-11-27">
+    <meta name="last-modified" content="2026-11-29">
     <title>Architecture | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -24,7 +24,8 @@
             flag: <code>enable_riscv64_cfi=&lt;zicfiss|zicfilp|both&gt;</code>
             (<code>=yes</code> aliases <code>both</code>) is validated at dispatch
             and decomposed into the lane name, the bench-class carrier
-            (<code>ENABLE_FLAG</code>, empty for the zicfilp-only condition) and the
+            (<code>ENABLE_FLAG</code> — now a <em>name/value pair</em> that travels
+            for every condition, the value selecting the bench build class) and the
             advertisement carrier (<code>CFI_EXTENSIONS</code>, forwarded only when
             non-empty) before any recipe runs. The benchmark submodule is the
             shared resource every lane mutates in turn — which is why every lane
@@ -69,7 +70,13 @@
 
         <p>
             All pins live in <code>env.sh</code>: the bench commit, the toolchains
-            (the apt gcc-13 crosses and the GCC 16.1.0 riscv64 prefix), qemu, the
+            (the apt gcc-13 crosses and the GCC 16.1.0 riscv64 prefix, plus the
+            GCC source tree <code>GCC_TOOLCHAIN_SRC</code> the musl-CFI staging
+            rebuilds from), the musl tarball pins
+            (<code>MUSL_VERSION</code>/<code>MUSL_URL</code>/<code>MUSL_SHA256</code>)
+            and the staging bound (<code>MUSL_CFI_BUILD_TIMEOUT</code>), the LP
+            boot-memory values (<code>QEMU_MEM_RISCV64_ZICFILP</code>,
+            <code>NEMU_VENUE_ZICFILP_MEM_SIZE</code>), qemu, the
             guest kernel and busybox, the OpenSBI firmware, the NEMU checkout and
             commit plus the CFI-verified NEMU checkout and its binary sha256,
             cheribuild and the CHERI images,
@@ -115,23 +122,62 @@
         <p>
             The build-class flags ride the same path. <code>--enable-flag</code> is
             accepted only as <code>enable_aarch64_morello</code> (for
-            <code>aarch64-morello</code>) or <code>enable_riscv64_cfi</code> (for an
-            armed riscv64 condition — <code>riscv64-cfi</code>,
-            <code>riscv64-nemu-cfi</code> and their <code>-zicfiss</code>
-            variants), and an empty value is a usage error. The zicfilp-only
-            condition lanes legitimately carry <em>no</em> flag at all — the
-            Makefile composes <code>ENABLE_FLAG</code> per condition and the lane
-            scripts cross-check it against the lane name — which is an absence,
-            not that error. The flag is exported into the corpus
-            invocation's <em>environment</em>, because the runner's child makes take
+            <code>aarch64-morello</code>) or <code>enable_riscv64_cfi</code> (for
+            any riscv64 condition lane — <code>riscv64-cfi</code>,
+            <code>riscv64-nemu-cfi</code> and their <code>-zicfiss</code> and
+            <code>-zicfilp</code> variants), and an empty value is a usage error;
+            the Makefile composes <code>ENABLE_FLAG</code> per condition and the
+            lane scripts cross-check it against the lane name. The flag is
+            exported into the corpus invocation's <em>environment</em>, because
+            the runner's child makes take
             no command-line flags; the staging script's own two host-side makes
             therefore drop it by name (<code>env -u MAKEFLAGS -u MFLAGS -u ARCH -u
             enable_riscv64_cfi</code>), or the bench Makefile's guard would kill
-            them. The armed conditions then select the GCC 16 toolchain, a
+            them. The flag travels as a <em>name/value pair</em>: the staging
+            orchestrator derives <code>LANE_FLAG_VALUE</code> from the lane name
+            in a case outside the toolchain case (the armed conditions keep the
+            implicit <code>yes</code>, the zicfilp lanes derive
+            <code>zicfilp</code>) and exports
+            <code>$LANE_FLAG=$LANE_FLAG_VALUE</code> — the bench Makefile's
+            <code>=zicfilp</code> arm keys the LP-enabled class off that value.
+            Every condition then selects the GCC 16 toolchain, a
             lane-keyed corpus tree, and — at run time — a CFI-advertising platform
-            composed from <code>CFI_EXTENSIONS</code>; the zicfilp-only conditions
-            keep the plain class under their zicfilp-only advertisement (plus, on
-            the qemu lane, the LP-readiness probe payload).
+            composed from <code>CFI_EXTENSIONS</code>; the zicfilp conditions'
+            corpus is the LP-enabled static musl class, staged against the
+            env-owned <code>build/musl-cfi/</code> tree
+            (<code>scripts/riscv64/stage_musl_cfi.sh</code>, exported to the
+            corpus build as <code>MUSL_CFI_ROOT</code>): the LP deploy legs
+            verify its pinset-and-layout contract and never build — a deploy leg
+            sits inside the outer <code>LANE_DEPLOY_TIMEOUT</code> wrapper, so
+            the build belongs to the standalone leg
+            (<code>timeout "$MUSL_CFI_BUILD_TIMEOUT" bash
+            scripts/riscv64/stage_musl_cfi.sh</code>). The staging cache is
+            wholesale: a <code>pinset.json</code> mismatch or an incomplete
+            layout wipes and rebuilds. After staging, both LP deploys run
+            <code>scripts/riscv64/assert_lp_class.sh</code> — the staged corpus
+            enumerated from the manifest (never a directory scan, never vacuous)
+            proven fully static (no <code>PT_INTERP</code>, no <code>NEEDED</code>
+            — the closure-empty fact), <code>zicfilp</code>-tagged, and
+            pure-LP instrumented (<code>lpad</code> present,
+            <code>sspush</code>/<code>sspopchk</code> absent on every
+            <code>cfi-</code> unit); the venue image builder re-runs the same
+            assert on its staged copy. The scratch tree's purge also removes
+            <code>$SCRATCH/build</code> wholesale: the tar line copies the bench
+            worktree's <code>build/</code>, and an inherited
+            <code>build/musl-cfi</code> is exactly the inherited-generated-
+            artifact class the purge exists to kill. The zicfilp lanes boot
+            raised memory — the qemu lane via <code>QEMU_MEM_RISCV64_ZICFILP</code>,
+            the venue lane via the dtc interposer's in-place memory-node rewrite
+            (the patch reaches workload-builder's own memory-layout check, which
+            reads the same on-disk DTS the interposed dtc compiles; the
+            non-LP venue conditions assert the unpatched 128 MiB node) — and
+            both image builders carry fit asserts bounding
+            <code>2&times;corpus + kernel</code> against 7/8 of the memory (the
+            archive stays resident while the kernel unpacks it). The qemu
+            zicfilp lane additionally carries the LP-readiness probe payload;
+            its stamps record the valued flag line
+            (<code>enable_riscv64_cfi=zicfilp</code>) via the value-aware
+            version stamp.
         </p>
         <p>
             The same discipline governs every lane's cleanup: the venue builds its
@@ -212,7 +258,7 @@
         </p>
     </main>
     <footer>
-        <p>Last updated: 2026-11-27 — keep in sync with the <code>Makefile</code>
+        <p>Last updated: 2026-11-29 — keep in sync with the <code>Makefile</code>
             and <code>scripts/</code>.</p>
     </footer>
 </body>

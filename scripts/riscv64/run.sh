@@ -46,7 +46,7 @@ case "$LANE" in
   riscv64)             EXPECT_FLAG="" ;;
   riscv64-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
   riscv64-cfi-zicfiss) EXPECT_FLAG=enable_riscv64_cfi ;;
-  riscv64-cfi-zicfilp) EXPECT_FLAG="" ;;
+  riscv64-cfi-zicfilp) EXPECT_FLAG=enable_riscv64_cfi ;;
 esac
 [ "${ENABLE_FLAG:-}" = "$EXPECT_FLAG" ] ||
   die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=${LANE%%-cfi*} enable_riscv64_cfi=<zicfiss|zicfilp|both> run selects a condition variant)"
@@ -196,11 +196,19 @@ else
     esac
   done
 fi
+# The LP (zicfilp) class's static corpus (~150-260 MB) does not fit the plain
+# 256 MB pin; compose -m from QEMU_MEM_RISCV64_ZICFILP on that condition only,
+# so every other lane's memory configuration is unchanged.
+if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+  MEM_PIN="$QEMU_MEM_RISCV64_ZICFILP"
+else
+  MEM_PIN="$QEMU_MEM_RISCV64"
+fi
 # shellcheck disable=SC2086
 set +e
 timeout "$LANE_RUN_TIMEOUT" "$QEMU_SYSTEM_RISCV64" \
   -cpu "$CPU_REQ" -M "$QEMU_MACH_RISCV64" -bios "$QEMU_BIOS_RISCV64" \
-  -m "$QEMU_MEM_RISCV64" \
+  -m "$MEM_PIN" \
   -kernel "$IMAGE" -initrd "$CPIO" \
   -append 'console=ttyS0 earlycon' \
   -fsdev "local,id=fs0,path=$SHARE,security_model=none" \

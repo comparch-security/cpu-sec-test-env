@@ -94,7 +94,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 HEAD_RE = re.compile(r"^bench-head:[ \t]*(.*)$", re.M)
 TREE_RE = re.compile(r"^bench-tree:[ \t]*(.*)$", re.M)
 STATUS_RE = re.compile(r"^run-status:[ \t]*(.*)$", re.M)
-FLAG_RE = re.compile(r"^(enable_[A-Za-z0-9_]+)=yes$", re.M)
+FLAG_RE = re.compile(r"^(enable_[A-Za-z0-9_]+)=(?:yes|[a-z0-9_]+)$", re.M)
 FAILED_RE = re.compile(r"^failed \(rc=([0-9]+)\)$")
 
 

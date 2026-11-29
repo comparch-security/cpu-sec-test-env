@@ -9,9 +9,9 @@ set -euo pipefail
 # markers, and the driver carves them out of boot.log into runs/<ts>/.  This
 # wrapper owns the lane lock, the preflights, the process supervision, the
 # completeness gate and the stamp collection - no venue mechanism is
-# re-implemented here.  A zicfiss-carrying condition boots the workspace NEMU-cfi
-# interpreter (env.sh NEMU_CFI_*); the zicfilp-only condition boots the plain
-# interpreter (a guarded probe).  Every condition publishes under its own
+# re-implemented here.  Every condition lane (CFI_EXTENSIONS non-empty) boots
+# the workspace NEMU-cfi interpreter (env.sh NEMU_CFI_*); only the plain lane
+# boots the plain pinned interpreter.  Every condition publishes under its own
 # results/<lane>/ tree, lane-keyed, so the plain lane's newest-stamp selection
 # can never read another condition's run.
 #
@@ -63,7 +63,7 @@ case "$LANE" in
   riscv64-nemu)             EXPECT_FLAG="" ;;
   riscv64-nemu-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
   riscv64-nemu-cfi-zicfiss) EXPECT_FLAG=enable_riscv64_cfi ;;
-  riscv64-nemu-cfi-zicfilp) EXPECT_FLAG="" ;;
+  riscv64-nemu-cfi-zicfilp) EXPECT_FLAG=enable_riscv64_cfi ;;
 esac
 [ "${ENABLE_FLAG:-}" = "$EXPECT_FLAG" ] ||
   die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=riscv64-nemu enable_riscv64_cfi=<zicfiss|zicfilp|both> run selects a condition variant)"
@@ -107,15 +107,14 @@ LOG="$LANE_DIR/run.log"
 # venue re-sources env.sh, whose `:=` defaults then preserve them.
 case "$NEMU_DIR" in /*) ;; *) NEMU_DIR="$ROOT/$NEMU_DIR" ;; esac
 case "$NEMU_BIN" in /*) ;; *) NEMU_BIN="$ROOT/$NEMU_BIN" ;; esac
-# The interpreter pairing follows the condition (mirror of prepare.sh): a
-# condition containing zicfiss boots the CFI-verified interpreter; any other
-# condition boots the PLAIN pinned interpreter (the zicfilp-only pairing is a
-# guarded probe - the deploy recorded the interpreter it paired).
+# The interpreter pairing follows the condition (mirror of prepare.sh, Q1): every
+# condition lane (non-empty CFI_EXTENSIONS) boots the CFI-verified interpreter;
+# only the plain lane boots the plain pinned interpreter.
 case "${CFI_EXTENSIONS:-}" in
-  *zicfiss*) CFI_ARMED=1 ;;
-  *)         CFI_ARMED=0 ;;
+  "") CFI_CONDITION=0 ;;
+  *)  CFI_CONDITION=1 ;;
 esac
-if [ "$CFI_ARMED" = 0 ]; then
+if [ "$CFI_CONDITION" = 0 ]; then
   NEMU_PIN="$NEMU_COMMIT"
 else
   case "$NEMU_CFI_DIR" in /*) ;; *) NEMU_CFI_DIR="$ROOT/$NEMU_CFI_DIR" ;; esac

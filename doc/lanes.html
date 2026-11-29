@@ -58,7 +58,7 @@
                 <td><code>riscv64-cfi</code> / <code>-cfi-zicfiss</code> / <code>-cfi-zicfilp</code>, and the same three on <code>riscv64-nemu</code></td>
                 <td>riscv64</td>
                 <td>The two lanes above under a CFI condition: build class + ISA advertisement + (venue) interpreter pairing per condition</td>
-                <td>the plain lane's prerequisites, plus GCC 16 for the armed conditions and the LP probe</td>
+                <td>the plain lane's prerequisites, plus GCC 16 (all three conditions' corpus) and, for <code>-cfi-zicfilp</code>, the env-owned musl-CFI staging (<code>scripts/riscv64/stage_musl_cfi.sh</code> &rarr; <code>build/musl-cfi/</code>; the deploy verifies, the standalone leg builds under <code>MUSL_CFI_BUILD_TIMEOUT</code>)</td>
             </tr>
             <tr>
                 <td><code>cheri_riscv64</code></td>
@@ -274,9 +274,16 @@
             (<code>-march=rv64gc_zicfilp_zicfiss -fcf-protection=full</code>, GCC
             16.1.0, <code>-DCSB_CFI_SELF_ARM</code>, so every corpus binary arms a
             Zicfiss shadow stack from its own <code>.init_array</code>) and forward
-            the bench flag; the <code>zicfilp</code> condition keeps the plain class
-            (GCC 13) — the bench flag is simply not forwarded, an absent flag, not
-            an empty value — and adds the LP-readiness probe.</li>
+            the bench flag valued <code>yes</code>; the <code>zicfilp</code>
+            condition forwards the flag valued <code>zicfilp</code> — the bench's
+            LP-enabled class (<code>-march=rv64gc_zicfilp
+            -fcf-protection=branch</code>, GCC 16.1.0): every corpus binary is
+            fully static against the env-staged musl-CFI toolchain
+            (<code>build/musl-cfi/</code>) and arms landing pads, so a
+            forward-edge hijack into an unprefixed target dies
+            <code>SEGV_CPERR</code> as the <code>FCFI</code> delivery 31. The
+            qemu <code>zicfilp</code> lane also carries the LP-readiness
+            probe.</li>
             <li><strong>Platform advertisement.</strong> The advertisement list is
             the <code>CFI_EXTENSIONS</code> carrier (<code>zicfiss</code>,
             <code>zicfilp</code>, or <code>zicfiss,zicfilp</code>),
@@ -291,15 +298,17 @@
             rides every condition lane's stamp (<code>versions.txt</code>'s
             <code>cfi-extensions:</code> line); the plain lanes' stamps carry no
             such line.</li>
-            <li><strong>Interpreter pairing</strong> (venue only). The
-            <code>zicfiss</code> and <code>both</code> conditions boot the
-            CFI-verified <code>../NEMU-cfi</code> checkout
+            <li><strong>Interpreter pairing</strong> (venue only). Every
+            condition boots the CFI-verified <code>../NEMU-cfi</code> checkout
             (<code>NEMU_CFI_DIR</code>/<code>NEMU_CFI_BIN</code>, commit <em>and</em>
             binary sha256 pinned — an interpreter that is not the verified build
-            must not publish an armed stamp); the <code>zicfilp</code> condition
-            boots the plain pinned <code>../NEMU</code> with no sha pin — a
-            zicfilp-only advertisement is boot-safe there (measured 2026-11-27: the
-            venue boots cleanly, record-identical to its plain lane).</li>
+            must not publish an enforcement stamp). Only this interpreter
+            <em>enforces</em> Zicfilp: the plain pinned <code>../NEMU</code>
+            carries the implementation compiled out (<code>lpad</code> decodes as
+            a no-op under its defconfig), so the pre-LP pairing that gave the
+            zicfilp condition the plain interpreter (boot-safe, measured
+            2026-11-27 on a plain corpus) was re-keyed with the LP class
+            (2026-11-29).</li>
         </ul>
         <p>
             <strong>The advertisement is deliberately scoped to the conditions that
@@ -313,9 +322,11 @@
             image builder asserts the compiled DTB carries <em>exactly</em> the
             condition's list (an over-advertising DT re-introduces the panic). A
             zicfilp-only advertisement is a different case: LP arming is
-            per-thread and prctl-gated, nothing shadow-stack touches at boot, and
-            the plain pinned interpreter boots it cleanly — precisely the
-            condition the LP probe measures.
+            per-thread and prctl-gated, nothing shadow-stack touches at boot —
+            boot-safe on either interpreter (measured on the plain interpreter
+            2026-11-27 with a plain corpus, and on the CFI-verified interpreter
+            2026-11-29 with the LP class) — precisely the condition the LP
+            probe measures.
         </p>
         <p>
             <strong>The LP-readiness probe</strong> (the qemu zicfilp lane only,
@@ -345,7 +356,8 @@
             <code>0xa</code>) — so no record can follow the arming call, and the
             probe prints unbuffered raw lines only and always exits 0; the verdict
             line is the contract. Measured verdict: <strong>GO(FCFI)</strong>
-            (stamp <code>20261126T232958Z</code>) — the kernel LP prctl works on a
+            (stamps <code>20261126T232958Z</code> and, under the LP class,
+            <code>20261128T184546Z</code>) — the kernel LP prctl works on a
             zicfilp-only advertisement, which is the bench successor's gating
             fact.
         </p>
@@ -471,18 +483,31 @@
         <p>
             The CFI condition variants reuse the whole lane and change three
             inputs, per condition (see the condition-matrix section above): the
-            interpreter — the CFI-verified <code>../NEMU-cfi</code> checkout for
-            <code>zicfiss</code>/<code>both</code>
+            interpreter — every condition boots the CFI-verified
+            <code>../NEMU-cfi</code> checkout
             (<code>NEMU_CFI_DIR</code>/<code>NEMU_CFI_BIN</code>, commit <em>and</em>
-            binary sha256 pinned), the plain pinned <code>../NEMU</code> for
-            <code>zicfilp</code>; the corpus class and its toolchain —
+            binary sha256 pinned): only an enforcing interpreter can deliver the
+            conditions' landing-pad and shadow-stack faults (the plain pinned
+            <code>../NEMU</code> compiles Zicfilp out — <code>lpad</code> decodes
+            as a no-op under its defconfig — so the pre-LP pairing that gave the
+            zicfilp condition the plain interpreter was re-keyed with the LP
+            class); the corpus class and its toolchain —
             <code>prepare.sh</code> derives <code>CORPUS_TOOLCHAIN</code> from the
-            condition (gcc16 for an armed condition, gcc13 for the zicfilp
-            condition and the plain lane) and exports it; <code>build-image.sh</code>
+            condition (gcc16 for every condition, gcc13 for the plain lane) and
+            exports it; <code>build-image.sh</code>
             is its only consumer and dies on an unset value, keying the closure
             and shim to it; and the generated DTS, which carries exactly the
             condition's advertisement through the <code>dtc-cfi.sh</code>
-            interposer. Every condition's artifacts are lane-keyed
+            interposer — which for the <code>zicfilp</code> condition also
+            rewrites the DTS memory node in place to
+            <code>NEMU_VENUE_ZICFILP_MEM_SIZE</code> (1 GiB: the static musl
+            corpus does not fit the 128 MiB default; the non-LP conditions
+            assert the unpatched node), ahead of workload-builder's own
+            memory-layout check, which reads the same file. The venue
+            <code>zicfilp</code> lane's staged corpus is the env-owned musl-CFI
+            build and its deploy log carries the <code>assert_lp_class</code>
+            identity evidence (fully static, zicfilp-tagged, pure-LP lpad
+            census). Every condition's artifacts are lane-keyed
             (<code>build/&lt;lane&gt;/</code>), seeded from the plain lane's
             platform sources; the plain lane never sees the interposer and asserts
             its compiled DTB carries no CFI string, and the venue builds run with
@@ -535,7 +560,7 @@
             for the current function). The
             <code>cfi-return-without-call</code> = 260 observation — held by the
             2026-10-25 intent check for one guest-side observation — is
-            declared as of the current pin (<code>8d07b2a</code>, 2026-11-26):
+            declared at the <code>8d07b2a</code> pin (2026-11-26):
             260 (256+SIGILL) is Morello's own rendering of the
             pushed-out-frame return family, a platform-scoped diagnostic
             rather than a CFI delivery, and the row grades in the declared

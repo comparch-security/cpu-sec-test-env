@@ -6,7 +6,18 @@
 # pins, URLs and timeouts live HERE - no script hard-codes them.
 
 # ---- bench pin (submodule commit; prerequisite for the whole lane set) ----
-# 8d07b2a declares the held morello outcome, "Declare the held morello
+# 90ce6db is the LP-enabled corpus class, "Add the LP-enabled (zicfilp-only)
+# corpus class": `enable_riscv64_cfi=zicfilp` selects a fully static,
+# CFI-instrumented musl/libstdc++ corpus (built with the GCC 16 pin at
+# -march=rv64gc_zicfilp -fcf-protection=branch) whose corpus binaries carry
+# landing pads but no shadow-stack ops.  A source (non-registry) delta -
+# lib/posix/signal.cpp (the LP blob's -fcf-protection=branch guard) plus the
+# Makefile's class blocks - so corpus keys are unchanged and the consuming env
+# cycle is a real re-stamp of the riscv64 family (the --registry-pin evidence
+# mode refuses a source delta).  The non-riscv64 lanes keep their 0eb79b6-era
+# stamps: the delta is class-conditional and their corpora cannot see it (the
+# class-condition argument, plus the x86_64/aarch64 object-identity check).
+# Beneath it, 8d07b2a declares the held morello outcome, "Declare the held morello
 # cfi-return-without-call outcome (260)": one expect-results entry joins
 # cfi-return-without-call -- 260 (256+SIGILL) is Morello's own rendering
 # of the pushed-out-frame return family (the sibling ports deliver the
@@ -131,7 +142,7 @@
 # (f4c916a), the scheduler's corpus mode (a09f570) and the opcode-extraction
 # fix (74195c4).  The tracked registry is never swapped, so the submodule stays
 # clean through a deploy and any dirt in it is a real edit.
-BENCH_COMMIT=8d07b2a5a78638b686919d2c9390b5a7e4dfce99
+BENCH_COMMIT=90ce6db55f8d7bd2a73341c2df3ea40ee4a9f6bd
 
 # Every lane run's preflight: `git -C benchmark status --short` must be empty
 # (the deploy legs, the run legs and each lane's post-clean assert all read
@@ -196,20 +207,37 @@ AARCH64_AS=aarch64-linux-gnu-as
 AARCH64_OBJDUMP=aarch64-linux-gnu-objdump
 AARCH64_SYSROOT=/usr/aarch64-linux-gnu
 
-# ---- GCC 16.1.0 riscv64 toolchain (kernel CC, armed-class corpus, LP probe) ----
+# ---- GCC 16.1.0 riscv64 toolchain (kernel CC, every condition class, LP probe) ----
 # Installed by the workspace's riscv-gnu-toolchain build; the prefix ENDS in
 # `-` (append `gcc`/`g++`/`as`/`objdump` directly, never another dash).  Like
 # NEMU_DIR/NEMU_BIN it defaults to a REPO-RELATIVE sibling and is resolved
 # against the repository root by its consumers (a pre-set absolute value
 # wins).  Load-bearing for three things: the guest kernel CC (the
 # CONFIG_RISCV_USER_CFI Kconfig gate is a cc-option probe that gcc-13 fails, so
-# the symbol silently vanishes); the ARMED-class corpus toolchain (the zicfiss
-# and both conditions - gcc-13 emits no lpad/sspush); and the LP-readiness probe
-# (measured under the toolchain the bench successor's LP class will use).  The
-# zicfilp-only conditions run the PLAIN corpus and stay on the apt gcc-13 pins,
-# so the RISCV64_CXX/CC/AS/OBJDUMP pins above remain the lane default: busybox
-# and the plain-class corpus do not move.
+# the symbol silently vanishes); every condition lane's corpus toolchain (the
+# zicfiss/both armed class AND the zicfilp LP class - gcc-13 emits no
+# lpad/sspush and cannot build the -fcf-protection=branch musl-CFI class); and
+# the LP-readiness probe.  Only the plain lanes keep the apt gcc-13 pins
+# (RISCV64_CXX/CC/AS/OBJDUMP above), so busybox and the plain-class corpus do
+# not move.
 : "${RISCV64_GNU_PREFIX:=../riscv/bin/riscv64-unknown-linux-gnu-}"
+
+# ---- musl-CFI staging (the zicfilp LP class's static libc/libstdc++) ----
+# scripts/riscv64/stage_musl_cfi.sh builds build/musl-cfi/ from the pinned musl
+# tarball and the GCC 16 toolchain source, under the house artifact model:
+# tracked pins + shas here, the build cache untracked there, invalidated
+# wholesale by any pinset move.  The GCC source check is
+# $GCC_TOOLCHAIN_SRC/gcc/BASE-VER, which must equal the cross g++'s reported
+# version (16.x); GCC_TOOLCHAIN_SRC is the GCC source ROOT (a directory whose
+# own gcc/ sub-tree carries BASE-VER), repo-relative like NEMU_DIR.  The LP
+# deploys never build it - they call `stage_musl_cfi.sh --verify` and fail fast;
+# the standalone leg (wrapped in timeout "$MUSL_CFI_BUILD_TIMEOUT") builds it
+# cold, and the pin carries headroom over the measured 562 s cold staging.
+MUSL_VERSION=1.2.6
+MUSL_URL=https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz
+MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
+MUSL_CFI_BUILD_TIMEOUT=1800
+GCC_TOOLCHAIN_SRC=../riscv-gnu-toolchain/gcc
 
 # ---- qemu pins ----
 # The emulator-version pin is deliberately NOT called QEMU_VERSION: qemu-user
@@ -300,6 +328,20 @@ QEMU_CPU_AARCH64_BTI=max
 QEMU_BIOS_RISCV64=build/riscv64/fw_jump.bin
 QEMU_MACH_RISCV64=virt
 QEMU_MEM_RISCV64=256
+# The zicfilp LP class's boot memory, per venue.  The LP corpus is ~147 fully
+# static units (the bench gate's STL probe measures 1.75 MB) -> an archive of
+# ~150-260 MB, which does not fit the plain pins (qemu -m 256 MB; the venue
+# guest's 128 MiB DTS memory node) - the boot would die in the initramfs
+# load/unpack path.  STRICTLY zicfilp-gated: the zicfiss-only and both venue
+# builds keep the unpatched 128 MiB node, so the six classical re-stamp lanes'
+# memory configuration is unchanged.  The qemu lane composes -m from
+# QEMU_MEM_RISCV64_ZICFILP (MB) on the zicfilp condition only; the venue
+# interposer (venue/dtc-cfi.sh) patches the DTS memory node to
+# NEMU_VENUE_ZICFILP_MEM_SIZE (bytes; NEMU models ~8 TB of DRAM lazily, so the
+# DTS node is the only cap) only when CFI_EXTENSIONS is exactly `zicfilp`.
+QEMU_MEM_RISCV64_ZICFILP=1024
+NEMU_VENUE_ZICFILP_MEM_SIZE=0x40000000
+
 
 # ---- kernel pin (guest kernel for the riscv64 system lane) ----
 # 7.3 LTS line, for CONFIG_RISCV_USER_CFI: user-mode CFI has no kernel symbol
@@ -316,8 +358,8 @@ QEMU_MEM_RISCV64=256
 # (measured 2026-11-17, plain riscv64-nemu on the NEMU master pin), which is why
 # both advertisements - the qemu CPU request (the CFI_BASE pin plus one
 # `,<token>=on` per condition extension) and the venue interposer - are scoped
-# to the condition lanes.  A zicfilp-only advertisement's interpreter pairing is
-# the venue's guarded probe: it boots and reports either way.
+# to the condition lanes.  Every venue condition pairs the CFI-verified
+# NEMU-cfi checkout; only the plain lane keeps plain NEMU.
 KERNEL_VERSION=7.3.4
 KERNEL_URL=https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.4.tar.xz
 KERNEL_SHA256=b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f
@@ -359,6 +401,7 @@ export NEMU_CFI_DIR NEMU_CFI_BIN NEMU_CFI_COMMIT NEMU_CFI_BIN_SHA256
 export NEMU_WB_COMMIT NEMU_WB_URL NEMU_OPENSBI_COMMIT NEMU_OPENSBI_URL
 export NEMU_LCA_COMMIT NEMU_LCA_URL
 export RISCV64_CXX RISCV64_CC RISCV64_AS RISCV64_OBJDUMP RISCV64_GNU_PREFIX
+export MUSL_VERSION MUSL_URL MUSL_SHA256 MUSL_CFI_BUILD_TIMEOUT GCC_TOOLCHAIN_SRC
 export AARCH64_CXX AARCH64_CC AARCH64_AS AARCH64_OBJDUMP AARCH64_SYSROOT
 # QEMU_PIN_VERSION is deliberately absent: exporting it would be harmless only
 # until qemu-user grew a matching variable, and the version pin is a
@@ -366,6 +409,7 @@ export AARCH64_CXX AARCH64_CC AARCH64_AS AARCH64_OBJDUMP AARCH64_SYSROOT
 export QEMU_SYSTEM_RISCV64 QEMU_AARCH64 QEMU_CPU_RISCV64 QEMU_CPU_RISCV64_CFI_BASE
 export QEMU_CPU_AARCH64_MTE QEMU_CPU_AARCH64_PA QEMU_CPU_AARCH64_BTI
 export QEMU_BIOS_RISCV64 QEMU_MACH_RISCV64 QEMU_MEM_RISCV64
+export QEMU_MEM_RISCV64_ZICFILP NEMU_VENUE_ZICFILP_MEM_SIZE
 export KERNEL_VERSION KERNEL_URL KERNEL_SHA256
 export BUSYBOX_VERSION BUSYBOX_URL BUSYBOX_SHA256
 export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_USER KBUILD_BUILD_HOST SOURCE_DATE_EPOCH

@@ -14,8 +14,10 @@ CFI condition variants selected by the valued flag
 `enable_riscv64_cfi=<zicfiss|zicfilp|both>` (the bench's RISC-V ISA-CFI dimension:
 `both` keeps the bare `-cfi` name and arms Zicfiss shadow stacks + Zicfilp landing
 pads on a CFI-advertising platform; a condition fixes the bench build class, the
-platform ISA advertisement and, on the venue, the interpreter pairing; the zicfilp-only
-conditions run the plain corpus class, and the qemu one adds the LP-readiness probe) —
+platform ISA advertisement and, on the venue, the interpreter pairing — every
+condition lane pairs with the CFI-verified NEMU checkout, only the plain lane keeps
+the plain interpreter; the zicfilp-only conditions build the LP-enabled static musl
+corpus class, and the qemu one adds the LP-readiness probe) —
 and the two CheriBSD lanes,
 cheri_riscv64 and aarch64-morello. The benchmark itself lives
 in the `benchmark/` submodule, consumed read-only at the commit pinned in `env.sh`.
@@ -71,7 +73,8 @@ scripts/
                             composer)
   aarch64/                  prepare.sh / run.sh — the binfmt lane (+ pa/bti/mte variants)
   riscv64/                  OpenSBI firmware + kernel + busybox + rootfs image builders;
-                            run.sh
+                            run.sh; the LP class's musl-CFI staging (stage_musl_cfi.sh)
+                            and identity gate (assert_lp_class.sh)
   riscv64_nemu/             prepare.sh / run.sh — the NEMU-venue lane around the absorbed
                             venue package venue/ (image builder, boot driver, guest
                             overlay, CFI DTS interposer)
@@ -101,11 +104,14 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   request composed from `QEMU_CPU_RISCV64_CFI_BASE` + `CFI_EXTENSIONS`; the venue's
   dtc interposer) — the plain lanes keep an advertisement-free platform, because an
   advertisement naming `zicfiss` in front of an interpreter without the `ssp` CSR is
-  a boot panic (measured 2026-11-17). The `zicfilp` condition keeps the plain
-  GCC-13 class under a zicfilp-only advertisement — boot-safe on the plain pinned
-  interpreter (measured 2026-11-27, record-identical to its plain lane) — and the
-  qemu lane plants the LP-readiness probe (`scripts/riscv64/guest/lpprobe.c`,
-  verdict line in the stamp's `lpprobe.out`).
+  a boot panic (measured 2026-11-17). The `zicfilp` condition builds the LP-enabled
+  class — a fully static musl corpus staged against the env-owned `build/musl-cfi/`
+  tree (`scripts/riscv64/stage_musl_cfi.sh`: deploys verify its pinset contract, a
+  standalone leg builds under `MUSL_CFI_BUILD_TIMEOUT`; identity gated by
+  `scripts/riscv64/assert_lp_class.sh`) — under a zicfilp-only advertisement and
+  raised guest memory (`QEMU_MEM_RISCV64_ZICFILP` on qemu; the venue interposer's
+  in-place memory-node patch), and the qemu lane plants the LP-readiness probe
+  (`scripts/riscv64/guest/lpprobe.c`, verdict line in the stamp's `lpprobe.out`).
 - `ARCH` defaults to the host architecture. The host lanes' `run` does everything;
   riscv64 (every condition), riscv64-nemu (every condition) and the CHERI lanes are
   `deploy` first, then `run`.
@@ -134,7 +140,10 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   The host lanes build only their scheduler and compile the corpus on demand during
   the run. The riscv64-nemu lane stages through the same orchestrator and boots the
   image the absorbed venue package (`scripts/riscv64_nemu/venue/`) assembled; its
-  completeness gate compares against the staged verbatim registry.
+  completeness gate compares against the staged verbatim registry. The zicfilp
+  conditions stage the LP-enabled class against the env-owned `build/musl-cfi/`
+  tree and gate its identity through `assert_lp_class.sh` (fully static,
+  zicfilp-tagged, lpad-present/sspush-free) on both venues' deploys.
 - The aarch64 lanes execute the host-built corpus through the kernel's binfmt handler
   under qemu-aarch64; `scripts/common/shim.sh` puts the lane-appropriate tool shim
   (notably the objdump the bench's opcode extraction calls) first on `PATH`.
@@ -147,17 +156,20 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
 - The arming chain of the armed conditions (`zicfiss`/`both`): the platform must
   **advertise** exactly the condition's extension list (the qemu CPU request composed
   from `QEMU_CPU_RISCV64_CFI_BASE` + `CFI_EXTENSIONS`; the venue's `dtc-cfi.sh`
-  interposer appends them to the generated DTS in its canonical zicfilp-first order,
-  and the image builder asserts the compiled DTB carries exactly the condition's
-  list — the plain lanes assert an advertisement-free DTB), OpenSBI v1.9 advertises
-  the SBI FWFT LANDING_PAD and
+  interposer appends them to the generated DTS in its canonical zicfilp-first order —
+  and, gated on the condition being exactly zicfilp, rewrites the DTS memory node in
+  place for the LP rows' raised guest memory — and the image builder asserts the
+  compiled DTB carries exactly the condition's list and, off-LP, the unpatched
+  memory node; the plain lanes assert an advertisement-free DTB), OpenSBI v1.9
+  advertises the SBI FWFT LANDING_PAD and
   SHADOW_STACK features, the kernel's `CONFIG_RISCV_USER_CFI` enables the per-thread
-  interface, and the corpus's own `.init_array` entry arms the thread (Zicfiss only;
-  forward-edge/LPE arming awaits a CFI-built libc). Each link has a distinct failure
-  signature — a code-20 record means the self-arm failed, never a measurement. A
-  zicfilp-only advertisement is boot-safe on the plain pinned interpreter (measured
-  2026-11-27); an advertisement naming `zicfiss` in front of an interpreter without
-  the `ssp` CSR panics at boot (measured 2026-11-17).
+  interface, and the corpus self-arms: the armed class's `.init_array` entry arms
+  the Zicfiss shadow stack, the LP class's `CSB_CFI_SELF_ARM_LP` blob arms landing
+  pads over the staged CFI-built static musl libc. Each link has a distinct failure
+  signature — a code-20 record means the self-arm failed, never a measurement. An
+  advertisement naming `zicfiss` in front of an interpreter without the `ssp` CSR
+  panics at boot (measured 2026-11-17), which is why the plain lanes keep an
+  advertisement-free platform.
 - **The lane cleanup clears the parent make's `MAKEFLAGS`.** The venue builds its guest
   scheduler inside the tracked submodule, and a variant recipe's inherited
   `ARCH`/class flag makes the bench Makefile's guard kill a plain `make -C benchmark

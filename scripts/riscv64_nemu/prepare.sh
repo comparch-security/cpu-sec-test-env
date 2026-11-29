@@ -13,13 +13,13 @@ set -euo pipefail
 #
 # The condition variants (riscv64-nemu-cfi, -cfi-zicfiss, -cfi-zicfilp) are
 # lane-keyed (build/<lane>/platform + /corpus), so each clean covers its own
-# tree and no condition publishes into another's.  A condition containing
-# zicfiss stages through the bench's CFI build class and boots the workspace
-# NEMU-cfi interpreter (env.sh NEMU_CFI_*); the zicfilp-only condition runs the
-# PLAIN class on the PLAIN pinned interpreter and is a GUARDED PROBE - the
-# pairing is unprobed, the boot either panics or works, and both are recorded
-# findings (the venue must not refuse it).  A cold OUT is seeded from the plain
-# lane's $OUT/src when present.
+# tree and no condition publishes into another's.  Every condition lane
+# (CFI_EXTENSIONS non-empty) stages through the bench's CFI build class and
+# boots the workspace NEMU-cfi interpreter (env.sh NEMU_CFI_*); only the plain
+# lane runs the plain class on the plain pinned interpreter.  The zicfilp LP
+# class additionally verifies the env-owned musl-CFI staging before the corpus
+# build and asserts the class identity on the staged binaries.  A cold OUT is
+# seeded from the plain lane's $OUT/src when present.
 # Offline precondition, per OUT: with the seed (or a prior build of that OUT)
 # in place the deploy needs no network; a cold OUT without the seed needs
 # network for the three pinned checkouts (and the kernel/busybox tarballs seed
@@ -57,13 +57,14 @@ cd "$ROOT"
 die() { echo "riscv64_nemu/prepare ($LANE): $*" >&2; exit 1; }
 
 # The condition's bench class flag must accompany its lane name: an unarmed
-# gcc-13 duplicate must not pass as an armed deploy, and the zicfilp-only
-# condition carries no class flag (its corpus is the plain class).
+# gcc-13 duplicate must not pass as an armed deploy, and every condition lane
+# carries the flag - its value selects the class (`yes` = the Zicfiss class,
+# `zicfilp` = the LP-enabled class).
 case "$LANE" in
   riscv64-nemu)             EXPECT_FLAG="" ;;
   riscv64-nemu-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
   riscv64-nemu-cfi-zicfiss) EXPECT_FLAG=enable_riscv64_cfi ;;
-  riscv64-nemu-cfi-zicfilp) EXPECT_FLAG="" ;;
+  riscv64-nemu-cfi-zicfilp) EXPECT_FLAG=enable_riscv64_cfi ;;
 esac
 [ "${ENABLE_FLAG:-}" = "$EXPECT_FLAG" ] ||
   die "ENABLE_FLAG=${ENABLE_FLAG:-<unset>} for lane $LANE, expected '${EXPECT_FLAG}' (make ARCH=riscv64-nemu enable_riscv64_cfi=<zicfiss|zicfilp|both> deploy selects a condition variant)"
@@ -80,17 +81,20 @@ esac
 [ "${CFI_EXTENSIONS:-}" = "$want_ext" ] ||
   die "CFI_EXTENSIONS='${CFI_EXTENSIONS:-}' does not match lane $LANE (expected '$want_ext')"
 
-# The interpreter pairing follows the condition: a condition containing zicfiss
-# pairs with the CFI-verified interpreter (the ssp CSR the zicfiss advertisement
-# makes the kernel write); any other condition pairs with the PLAIN pinned
-# interpreter.  The same predicate selects the corpus toolchain - the ARMED
-# class builds with the GCC 16 pin, the plain-class conditions with gcc-13.
+# The interpreter pairing follows the condition (Q1, 2026-11-29): EVERY
+# condition lane (non-empty CFI_EXTENSIONS) pairs with the CFI-verified
+# interpreter - the plain pinned interpreter compiles Zicfilp out
+# (CONFIG_RV_ZICFILP unset), so its lpad decodes as a no-op and the zicfilp LP
+# row could never deliver 31; only the plain lane pairs with the plain pinned
+# interpreter.  The same predicate selects the corpus toolchain: every
+# condition lane is a GCC 16 class (the armed class and the LP musl-CFI class),
+# the plain lane is gcc-13.
 CFI_EXTENSIONS="${CFI_EXTENSIONS:-}"
 case "$CFI_EXTENSIONS" in
-  *zicfiss*) CFI_ARMED=1 ;;
-  *)         CFI_ARMED=0 ;;
+  "") CFI_CONDITION=0 ;;
+  *)  CFI_CONDITION=1 ;;
 esac
-if [ "$CFI_ARMED" = 1 ]; then CORPUS_TOOLCHAIN=gcc16; else CORPUS_TOOLCHAIN=gcc13; fi
+if [ "$CFI_CONDITION" = 1 ]; then CORPUS_TOOLCHAIN=gcc16; else CORPUS_TOOLCHAIN=gcc13; fi
 export CFI_EXTENSIONS CORPUS_TOOLCHAIN
 
 # ---- lane advisory lock ----
@@ -116,7 +120,7 @@ PLAIN_OUT="$ROOT/$BUILD_DIR/riscv64-nemu/platform"
 # the binary is identified by its sha256.)
 case "$NEMU_DIR" in /*) ;; *) NEMU_DIR="$ROOT/$NEMU_DIR" ;; esac
 case "$NEMU_BIN" in /*) ;; *) NEMU_BIN="$ROOT/$NEMU_BIN" ;; esac
-if [ "$CFI_ARMED" = 0 ]; then
+if [ "$CFI_CONDITION" = 0 ]; then
   NEMU_PIN="$NEMU_COMMIT"
 else
   case "$NEMU_CFI_DIR" in /*) ;; *) NEMU_CFI_DIR="$ROOT/$NEMU_CFI_DIR" ;; esac
@@ -262,11 +266,11 @@ nemu_head=$(git -C "$NEMU_DIR" rev-parse HEAD 2>/dev/null) ||
 case "$(git -C "$NEMU_DIR" describe --always --dirty)" in
   *-dirty) echo "WARNING: NEMU checkout $NEMU_DIR is dirty; the stamp records the marker" >&2 ;;
 esac
-if [ "$CFI_ARMED" = 1 ]; then
+if [ "$CFI_CONDITION" = 1 ]; then
   # The CFI binary is a hard pin: the checkout's HEAD says nothing about which
-  # build the interpreter is, so an arming observation must only ever come
-  # from the CFI-verified binary.  The zicfilp-only condition takes the plain
-  # pins with NO sha hard pin (the guarded probe).
+  # build the interpreter is, so an enforcement measurement must only ever come
+  # from the CFI-verified binary.  Every condition lane pairs it (Q1), so every
+  # condition lane inherits the sha hard pin.
   live_sha=$(sha256sum "$NEMU_BIN" | cut -d' ' -f1)
   [ "$live_sha" = "$NEMU_CFI_BIN_SHA256" ] ||
     die "NEMU_CFI_BIN=$NEMU_BIN has sha256 $live_sha but env.sh pins NEMU_CFI_BIN_SHA256=$NEMU_CFI_BIN_SHA256 - rebuild it at NEMU_CFI_COMMIT (make -C $NEMU_CFI_DIR riscv64-xs-cfi_defconfig && make -C $NEMU_CFI_DIR) or restore the pinned binary"
@@ -333,6 +337,12 @@ if [ "$LANE" != riscv64-nemu ] && [ -d "$PLAIN_OUT/src" ] && [ ! -e "$OUT/src" ]
 fi
 
 # ---- the two build legs, each in its own session ----
+# The LP class needs the env-owned musl-CFI staging: VERIFY it (never build - an
+# inner MUSL_CFI_BUILD_TIMEOUT body cannot fire inside the outer
+# LANE_DEPLOY_TIMEOUT wrapper; the standalone staging leg builds it), fail fast.
+if [ "$LANE" = riscv64-nemu-cfi-zicfilp ]; then
+  bash "$ROOT/scripts/riscv64/stage_musl_cfi.sh" --verify
+fi
 STAGE_ARGS=("$LANE" "$CORPUS")
 [ -z "$EXPECT_FLAG" ] || STAGE_ARGS+=(--enable-flag "$EXPECT_FLAG")
 echo "== staging the corpus"
@@ -340,21 +350,28 @@ run_leg_locked "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}" ||
   die "the corpus staging failed"
 # The staged corpus must be the condition's toolchain - the staged manifest
 # records the compiler version line, and each toolchain names its own triple:
-# the ARMED class the GCC 16 pin's riscv64-unknown-linux-gnu, the plain-class
-# conditions the apt gcc-13 riscv64-linux-gnu.  A wrong-class corpus must not
-# pass.
+# every condition lane the GCC 16 pin's riscv64-unknown-linux-gnu, the plain
+# lane the apt gcc-13 riscv64-linux-gnu.  A wrong-class corpus must not pass.
 corpus_toolchain=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("toolchain") or "")' "$CORPUS/manifest.json") ||
   die "cannot read $CORPUS/manifest.json"
 if [ "$CORPUS_TOOLCHAIN" = gcc16 ]; then
   case "$corpus_toolchain" in
     *riscv64-unknown-linux-gnu*) ;;
-    *) die "the staged corpus was not built by the GCC 16 toolchain pin (manifest toolchain='$corpus_toolchain') - an unarmed gcc-13 duplicate must not pass as an armed deploy" ;;
+    *) die "the staged corpus was not built by the GCC 16 toolchain pin (manifest toolchain='$corpus_toolchain') - an unarmed gcc-13 duplicate must not pass as a condition deploy" ;;
   esac
 else
   case "$corpus_toolchain" in
     *riscv64-linux-gnu*) ;;
-    *) die "the staged corpus was not built by the plain gcc-13 toolchain (manifest toolchain='$corpus_toolchain') - a plain-class condition must not carry an armed corpus" ;;
+    *) die "the staged corpus was not built by the plain gcc-13 toolchain (manifest toolchain='$corpus_toolchain') - the plain lane must not carry a class corpus" ;;
   esac
+fi
+# The LP class identity, asserted on the staged binaries (fully static +
+# zicfilp ISA tag + pure-LP lpad census over cfi-*), so an accidentally dynamic
+# or shadow-stack corpus cannot pass as the LP class.  The venue image builder
+# asserts it again on the verbatim copy it stages.
+if [ "$LANE" = riscv64-nemu-cfi-zicfilp ]; then
+  bash "$ROOT/scripts/riscv64/assert_lp_class.sh" \
+    "$CORPUS/test" "$CORPUS/manifest.json" "$OBJDUMP" "$READELF"
 fi
 echo "== building the guest image"
 run_leg "$VENUE/build-image.sh" ||

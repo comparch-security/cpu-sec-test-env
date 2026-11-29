@@ -51,7 +51,15 @@ mkdir -p -- "$(dirname -- "$OUT")"
     echo "cfi-extensions: ${CFI_EXTENSIONS:-}"
   fi
   if [ -n "${ENABLE_FLAG:-}" ]; then
-    echo "${ENABLE_FLAG}=yes"
+    # The flag line tells the truth about the class: the LP condition pairs
+    # CFI_EXTENSIONS=zicfilp with the enable_riscv64_cfi flag's `zicfilp`
+    # value (a fully static musl-CFI corpus); every other forwarded flag is
+    # the `=yes` armed/plain form.
+    if [ "${CFI_EXTENSIONS:-}" = zicfilp ]; then
+      echo "${ENABLE_FLAG}=zicfilp"
+    else
+      echo "${ENABLE_FLAG}=yes"
+    fi
   fi
   echo "# pins (env.sh)"
   cat env.sh

@@ -48,9 +48,10 @@
 # the kernel's user-CFI probe reads the same node, so without it both are blind
 # to CFI.  The plain lane compiles an advertisement-free DT and asserts the
 # NEGATIVE - with the advertisement its pinned interpreter (no ssp CSR) panics
-# at the first userspace return.  The zicfilp-only condition pairs the plain
-# interpreter and is a GUARDED PROBE: the venue boots and reports, never
-# refuses - a boot panic is a recorded finding, not a venue failure.
+# at the first userspace return.  Every condition lane (non-empty CFI_EXTENSIONS)
+# pairs the CFI-verified interpreter (Q1); for the zicfilp LP class the
+# interposer also patches the memory node to NEMU_VENUE_ZICFILP_MEM_SIZE (the
+# static corpus does not fit the 128 MiB node), and this builder asserts it.
 
 set -euo pipefail
 
@@ -388,6 +389,13 @@ while IFS= read -r -d '' f; do closure_check+=("$f"); done \
     < <(find "$DEST/lib" "$CLOSURE_DIR" -maxdepth 1 -type f -print0 | sort -zu)
 assert_closure_reachable "${closure_check[@]}"
 echo "   staged libs ($CLOSURE_REL): $(find "$DEST/lib" "$CLOSURE_DIR" -maxdepth 1 -type f -printf '%f\n' | sort -u | tr '\n' ' ')"
+# The LP class identity, asserted again on the VERBATIM copy this builder
+# stages (fully static + zicfilp ISA tag + pure-LP lpad census over cfi-*) -
+# the deploy-log empty-closure evidence (a static corpus has no NEEDED).
+if [ "$CFI_EXTENSIONS" = zicfilp ]; then
+  bash "$ROOT/scripts/riscv64/assert_lp_class.sh" \
+    "$DEST/bench/test" "$DEST/manifest.json" "$OBJDUMP" "$READELF"
+fi
 
 echo "== [7/8] rootfs tree and cpio"
 rm -rf "$OUT/rootfs"
@@ -418,6 +426,20 @@ find "$OUT/rootfs" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 # rather than swallowed.
 ( cd "$OUT/rootfs" && find . | LC_ALL=C sort | cpio -o -H newc --owner=0:0 --reproducible ) > "$DEST/rootfs.cpio"
 echo "   rootfs.cpio: $(stat -c%s "$DEST/rootfs.cpio") bytes"
+
+# LP fit assert (zicfilp lane only): the static corpus fits the raised DTS node.
+# The initramfs stays resident while the kernel unpacks it, so the boot's peak
+# is ~2x the archive plus the kernel Image; bound that against the byte pin
+# NEMU_VENUE_ZICFILP_MEM_SIZE = 0x40000000 (1 GiB) with 1/8 headroom.  An
+# oversized corpus becomes a fast deploy refusal here instead of an OOM boot.
+if [ "$CFI_EXTENSIONS" = zicfilp ]; then
+  mem_bytes=$(( NEMU_VENUE_ZICFILP_MEM_SIZE ))
+  cpio_bytes=$(stat -c%s "$DEST/rootfs.cpio")
+  image_bytes=$(stat -c%s "$OUT/kernel/Image")
+  if [ $(( 2 * cpio_bytes + image_bytes )) -ge $(( mem_bytes * 7 / 8 )) ]; then
+    die "the LP corpus does not fit: 2*cpio (${cpio_bytes}B) + Image (${image_bytes}B) exceeds 7/8 of NEMU_VENUE_ZICFILP_MEM_SIZE=${NEMU_VENUE_ZICFILP_MEM_SIZE} (${mem_bytes}B) - raise the pin from measured evidence; never loosen the fit"
+  fi
+fi
 
 echo "== [8/8] assemble fw_payload.bin"
 # The kernel's runtime footprint is larger than its Image file -- BSS lives
@@ -500,6 +522,27 @@ for ext in zicfiss zicfilp; do
             ;;
     esac
 done
+
+# The memory node: the zicfilp LP class needs NEMU_VENUE_ZICFILP_MEM_SIZE (the
+# static corpus does not fit 128 MiB); every other condition keeps the
+# unpatched 0x8000000 (128 MiB) node, so the six classical re-stamp lanes'
+# memory configuration stays unchanged.  dts_extract_config reads the COMPILED
+# tree's memory@ node (the interposer patches the on-disk .dts before dtc runs,
+# and workload-builder's own layout check reads the same file).
+dtb_mem_tmp=$(mktemp)
+printf '%s\n' "$dtb_dts" > "$dtb_mem_tmp"
+dtb_mem_cfg=$(dts_extract_config "$dtb_mem_tmp") ||
+    { rm -f "$dtb_mem_tmp"; die "cannot parse the memory node from the compiled guest DTB $DTB"; }
+rm -f "$dtb_mem_tmp"
+read -r _dtb_mem_base dtb_mem_size _dtb_clint <<< "$dtb_mem_cfg"
+dtb_mem_size=$(( dtb_mem_size ))
+if [ "$CFI_EXTENSIONS" = zicfilp ]; then
+    [ "$dtb_mem_size" -eq $(( NEMU_VENUE_ZICFILP_MEM_SIZE )) ] ||
+        die "the compiled guest DTB $DTB memory node is ${dtb_mem_size}B but the zicfilp LP class requires NEMU_VENUE_ZICFILP_MEM_SIZE=${NEMU_VENUE_ZICFILP_MEM_SIZE} - the venue's dtc interposer (venue/dtc-cfi.sh) did not patch the memory node in place ahead of the builder's layout check"
+else
+    [ "$dtb_mem_size" -eq $(( 0x8000000 )) ] ||
+        die "the compiled guest DTB $DTB memory node is ${dtb_mem_size}B but condition '${CFI_EXTENSIONS:-<plain>}' must keep the unpatched 128 MiB (0x8000000) node - a LP-scoped memory patch on a non-LP lane would break the re-stamp lanes' memory invariance"
+fi
 
 python3 - "$DEST" "$NEMU_BIN" "$ROOT/benchmark" "$CXX" \
     "$WB_COMMIT" "$OPENSBI_COMMIT" "$LCA_COMMIT" \

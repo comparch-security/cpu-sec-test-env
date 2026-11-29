@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-11-27">
+    <meta name="last-modified" content="2026-11-29">
     <title>Documentation | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -66,11 +66,11 @@
                     <code>-cfi-zicfilp</code></td>
                 <td>CFI condition variants of <code>riscv64</code>, selected with
                     <code>enable_riscv64_cfi=&lt;zicfiss|zicfilp|both&gt;</code>:
-                    armed build class + advertisement per condition (both keeps the
-                    bare name and the
+                    every condition builds the GCC 16 class under its
+                    CFI-advertising platform (both keeps the bare name and the
                     <code>rva23s64,zicfiss=on,zicfilp=on</code> CPU); the
-                    zicfilp-only condition runs the plain class plus the
-                    LP-readiness probe</td>
+                    zicfilp-only conditions stage the LP-enabled static musl
+                    corpus and the qemu lane adds the LP-readiness probe</td>
                 <td><code>results/riscv64-cfi[-&lt;condition&gt;]/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>
@@ -83,10 +83,11 @@
             <tr>
                 <td><code>riscv64-nemu-cfi</code>, <code>-cfi-zicfiss</code>,
                     <code>-cfi-zicfilp</code></td>
-                <td>The same condition matrix on the NEMU venue: the
-                    CFI-verified NEMU checkout for <code>zicfiss</code>/<code>both</code>,
-                    the plain interpreter for <code>zicfilp</code>; the venue DTS
-                    advertises exactly the condition's extension list</td>
+                <td>The same condition matrix on the NEMU venue: every condition
+                    pairs with the CFI-verified NEMU checkout (only the plain
+                    lane keeps the plain interpreter); the venue DTS advertises
+                    exactly the condition's extension list, patched in place for
+                    the zicfilp rows' raised guest memory</td>
                 <td><code>results/riscv64-nemu-cfi[-&lt;condition&gt;]/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>
@@ -114,7 +115,7 @@
         </ul>
     </main>
     <footer>
-        <p>Last updated: 2026-11-27</p>
+        <p>Last updated: 2026-11-29</p>
     </footer>
 </body>
 </html>
