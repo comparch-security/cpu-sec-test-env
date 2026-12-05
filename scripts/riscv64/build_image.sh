@@ -191,6 +191,16 @@ trap cleanup EXIT
 if [ "$LANE" = riscv64-cfi-zicfilp ]; then
   bash "$ROOT/scripts/riscv64/stage_musl_cfi.sh" --verify
 fi
+# The staging-era fingerprint (LP lane only): the pinset hash the --verify above
+# just certified, carried into versions.host.txt so a stamp names the staging
+# that built its corpus.  Derived here under set -e - an unreadable pinset fails
+# the deploy closed.  Nothing rebuilds the staging between this deploy and its
+# run, so the run collector's derivation names the same era.
+if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+  MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" | cut -c1-16) ||
+    die "cannot read the musl-CFI pinset $ROOT/$BUILD_DIR/musl-cfi/pinset.json - the --verify above succeeded, so the file vanished mid-deploy"
+  export MUSL_CFI_PINSET
+fi
 STAGE_ARGS=("$LANE" "$CORPUS")
 [ -z "$EXPECT_FLAG" ] || STAGE_ARGS+=(--enable-flag "$EXPECT_FLAG")
 bash "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}"

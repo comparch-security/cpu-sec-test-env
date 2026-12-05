@@ -50,6 +50,14 @@ mkdir -p -- "$(dirname -- "$OUT")"
   if [ -n "${CFI_EXTENSIONS:-}" ]; then
     echo "cfi-extensions: ${CFI_EXTENSIONS:-}"
   fi
+  # The LP lanes' staging-era fingerprint: the musl-CFI pinset hash the deploy
+  # verified, carried by the callers (LP lanes only) so a stamp names which
+  # staging built its corpus.  Caller-gated: an empty value emits no line - the
+  # artifact-era stamps' absence of this line is their era mark, and it must
+  # not be impersonable.
+  if [ -n "${MUSL_CFI_PINSET:-}" ]; then
+    echo "musl-cfi-pinset: ${MUSL_CFI_PINSET:-}"
+  fi
   if [ -n "${ENABLE_FLAG:-}" ]; then
     # The flag line tells the truth about the class: the LP condition pairs
     # CFI_EXTENSIONS=zicfilp with the enable_riscv64_cfi flag's `zicfilp`

@@ -243,6 +243,17 @@ cleanup() {
       cp -f "$RUN_DIR/meta.json" "$DEST/"
       cp -f "$OUT/meta.json" "$DEST/meta.deploy.json"
     fi
+    # The staging-era fingerprint (LP lane only): the pinset hash the deploy
+    # verified.  This body runs under set +e, so the derivation must fail LOUD -
+    # a missing/unreadable pinset stamps the house sentinel, never a silent
+    # absence (absence is the artifact-era mark, and a post-fix stamp must not
+    # be able to impersonate it).
+    if [ "$LANE" = riscv64-nemu-cfi-zicfilp ]; then
+      MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" 2>/dev/null | cut -c1-16)
+      [ -n "$MUSL_CFI_PINSET" ] ||
+        MUSL_CFI_PINSET="unavailable (missing $BUILD_DIR/musl-cfi/pinset.json)"
+      export MUSL_CFI_PINSET
+    fi
     ENABLE_FLAG="${ENABLE_FLAG:-}" CFI_EXTENSIONS="${CFI_EXTENSIONS:-}" RUN_STATUS="$rc" \
       bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt"
     nemu_bin_path=$(realpath "$NEMU_BIN" 2>/dev/null || printf '%s\n' "$NEMU_BIN")

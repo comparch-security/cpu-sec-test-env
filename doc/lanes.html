@@ -58,7 +58,7 @@
                 <td><code>riscv64-cfi</code> / <code>-cfi-zicfiss</code> / <code>-cfi-zicfilp</code>, and the same three on <code>riscv64-nemu</code></td>
                 <td>riscv64</td>
                 <td>The two lanes above under a CFI condition: build class + ISA advertisement + (venue) interpreter pairing per condition</td>
-                <td>the plain lane's prerequisites, plus GCC 16 (all three conditions' corpus) and, for <code>-cfi-zicfilp</code>, the env-owned musl-CFI staging (<code>scripts/riscv64/stage_musl_cfi.sh</code> &rarr; <code>build/musl-cfi/</code>; the deploy verifies, the standalone leg builds under <code>MUSL_CFI_BUILD_TIMEOUT</code>)</td>
+                <td>the plain lane's prerequisites, plus GCC 16 (all three conditions' corpus) and, for <code>-cfi-zicfilp</code>, the env-owned musl-CFI staging (<code>scripts/riscv64/stage_musl_cfi.sh</code> &rarr; <code>build/musl-cfi/</code>; the deploy verifies, the standalone leg builds under <code>MUSL_CFI_BUILD_TIMEOUT</code>; the staged set carries the marked crtstuff objects and the class-marked libgcc archives — the staging asserts their <code>lpad</code> entries itself, and every LP stamp records the <code>musl-cfi-pinset:</code> fingerprint)</td>
             </tr>
             <tr>
                 <td><code>cheri_riscv64</code></td>
@@ -279,9 +279,17 @@
             LP-enabled class (<code>-march=rv64gc_zicfilp
             -fcf-protection=branch</code>, GCC 16.1.0): every corpus binary is
             fully static against the env-staged musl-CFI toolchain
-            (<code>build/musl-cfi/</code>) and arms landing pads, so a
-            forward-edge hijack into an unprefixed target dies
-            <code>SEGV_CPERR</code> as the <code>FCFI</code> delivery 31. The
+            (<code>build/musl-cfi/</code>, crtstuff and libgcc included —
+            the marked startfiles keep musl's exit walker off the unmarked
+            hooks) and arms landing pads. The pre-2026-12-05 LP rows' 31
+            (<code>FCFI</code>) delivery was one exit-path artifact — the
+            unmarked crt/libgcc hooks musl's walker called post-arming; the
+            corrected staging closes it. In the true measurement the class's
+            own indirect targets all carry landing pads (the compiler
+            prefixes every address-taken label), a hijack into a
+            non-executable mapping faults <code>ACCERR</code> before the
+            landing-pad check, and <code>ret</code> is exempt under
+            Zicfilp-only. The
             qemu <code>zicfilp</code> lane also carries the LP-readiness
             probe.</li>
             <li><strong>Platform advertisement.</strong> The advertisement list is

@@ -232,7 +232,7 @@ AARCH64_SYSROOT=/usr/aarch64-linux-gnu
 # own gcc/ sub-tree carries BASE-VER), repo-relative like NEMU_DIR.  The LP
 # deploys never build it - they call `stage_musl_cfi.sh --verify` and fail fast;
 # the standalone leg (wrapped in timeout "$MUSL_CFI_BUILD_TIMEOUT") builds it
-# cold, and the pin carries headroom over the measured 562 s cold staging.
+# cold, and the pin carries headroom over the measured cold staging (508 s on the corrected recipe, 2026-12-05).
 MUSL_VERSION=1.2.6
 MUSL_URL=https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz
 MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a

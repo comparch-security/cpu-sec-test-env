@@ -115,6 +115,17 @@ cleanup() {
     for f in results.json results.dat variables.json guest-status.txt boot.log lpprobe.out; do
       [ -f "$SHARE/$f" ] && cp -f "$SHARE/$f" "$DEST/"
     done
+    # The staging-era fingerprint (LP lane only): the pinset hash the deploy
+    # verified.  This body runs under set +e, so the derivation must fail LOUD -
+    # a missing/unreadable pinset stamps the house sentinel, never a silent
+    # absence (absence is the artifact-era mark, and a post-fix stamp must not
+    # be able to impersonate it).
+    if [ "$LANE" = riscv64-cfi-zicfilp ]; then
+      MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" 2>/dev/null | cut -c1-16)
+      [ -n "$MUSL_CFI_PINSET" ] ||
+        MUSL_CFI_PINSET="unavailable (missing $BUILD_DIR/musl-cfi/pinset.json)"
+      export MUSL_CFI_PINSET
+    fi
     ENABLE_FLAG="${ENABLE_FLAG:-}" CFI_EXTENSIONS="${CFI_EXTENSIONS:-}" RUN_STATUS="$rc" \
       bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt"
     # A stamp must name the firmware it booted: the -bios pin plus the sha256

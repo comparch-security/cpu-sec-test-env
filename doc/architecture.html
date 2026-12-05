@@ -153,7 +153,16 @@
             (<code>timeout "$MUSL_CFI_BUILD_TIMEOUT" bash
             scripts/riscv64/stage_musl_cfi.sh</code>). The staging cache is
             wholesale: a <code>pinset.json</code> mismatch or an incomplete
-            layout wipes and rebuilds. After staging, both LP deploys run
+            layout wipes and rebuilds. The staged set is the
+            class-instrumented musl/libstdc++/libgcc <em>plus the marked
+            crtstuff objects and the class-marked libgcc archives</em> — the
+            staging asserts <code>lpad</code> as the first instruction of
+            <code>__do_global_dtors_aux</code> (crtbegin.o, crtbeginT.o) and
+            of <code>release_registered_frames</code> (libgcc.a) at every
+            success exit, because without those marks the link pulls the
+            toolchain's unmarked crt/libgcc and musl's exit walker dies on
+            the unmarked <code>.fini_array</code> hooks (the exit-path
+            artifact closed 2026-12-05). After staging, both LP deploys run
             <code>scripts/riscv64/assert_lp_class.sh</code> — the staged corpus
             enumerated from the manifest (never a directory scan, never vacuous)
             proven fully static (no <code>PT_INTERP</code>, no <code>NEEDED</code>
@@ -216,7 +225,10 @@
             <code>git</code> itself fails) and the run's outcome
             (<code>run-status: ok</code>, or <code>failed (rc=N)</code> from the
             collector's own final rc) — and lane-specific extras (runtime
-            variables, boot logs, guest status). On the host lanes the collector
+            variables, boot logs, guest status); the LP condition lanes'
+            <code>versions.txt</code> additionally carries the staging
+            fingerprint (<code>musl-cfi-pinset:</code> — its absence marks the
+            pre-2026-12-05 artifact-era LP stamps). On the host lanes the collector
             treats <code>results.json</code> and <code>results.dat</code> as
             required and parseable — absence, emptiness or malformed JSON fails
             the collection — and <code>variables.json</code> stays optional. On

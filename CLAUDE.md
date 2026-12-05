@@ -12,8 +12,10 @@ firmware), riscv64-nemu (the absorbed in-repo NEMU venue package — the workspa
 XiangShan NEMU interpreting a Linux guest) — each of those two families also in three
 CFI condition variants selected by the valued flag
 `enable_riscv64_cfi=<zicfiss|zicfilp|both>` (the bench's RISC-V ISA-CFI dimension:
-`both` keeps the bare `-cfi` name and arms Zicfiss shadow stacks + Zicfilp landing
-pads on a CFI-advertising platform; a condition fixes the bench build class, the
+`both` keeps the bare `-cfi` name and pairs a both-extension advertisement with the
+armed corpus — its binaries carry both MOP sets but its `.init_array` entry
+runtime-arms the Zicfiss shadow stack only; the landing-pad self-arm wiring is the
+`=both` arc, not yet landed; a condition fixes the bench build class, the
 platform ISA advertisement and, on the venue, the interpreter pairing — every
 condition lane pairs with the CFI-verified NEMU checkout, only the plain lane keeps
 the plain interpreter; the zicfilp-only conditions build the LP-enabled static musl
@@ -164,8 +166,10 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   advertises the SBI FWFT LANDING_PAD and
   SHADOW_STACK features, the kernel's `CONFIG_RISCV_USER_CFI` enables the per-thread
   interface, and the corpus self-arms: the armed class's `.init_array` entry arms
-  the Zicfiss shadow stack, the LP class's `CSB_CFI_SELF_ARM_LP` blob arms landing
-  pads over the staged CFI-built static musl libc. Each link has a distinct failure
+  the Zicfiss shadow stack (for `=both` that is the only runtime arm — the corpus
+  carries both MOP sets, the LPE wiring is the `=both` arc), and the LP class's
+  `CSB_CFI_SELF_ARM_LP` blob arms landing pads via the measured `PR_SET_CFI`
+  chain over the staged CFI-built static musl libc. Each link has a distinct failure
   signature — a code-20 record means the self-arm failed, never a measurement. An
   advertisement naming `zicfiss` in front of an interpreter without the `ssp` CSR
   panics at boot (measured 2026-11-17), which is why the plain lanes keep an
@@ -179,8 +183,10 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   otherwise executed by the next host lane through binfmt.
 - Provenance: every stamp's `versions.txt` is the host record (pins, dpkg versions,
   `uname`); on the riscv64 lane the guest-side truth is the guest's own
-  `test/sys_info.txt`; the riscv64 family's stamps add the firmware identity, and the
-  NEMU lanes add the interpreter's commit and binary sha256.
+  `test/sys_info.txt`; the riscv64 family's stamps add the firmware identity, the
+  NEMU lanes add the interpreter's commit and binary sha256, and the LP condition
+  lanes add the staging fingerprint (`musl-cfi-pinset:` — its absence marks the
+  pre-2026-12-05 artifact-era LP stamps).
 - Trust boundary: the corpus is adversarial by design. The host lanes run it unsandboxed
   with the invoking user's privileges — deliberately, and only on this workstation; the
   VM lanes are isolated by disposable `-snapshot` guests. The riscv64-nemu lane executes

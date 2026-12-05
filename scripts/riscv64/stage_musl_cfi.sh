@@ -12,13 +12,17 @@ set -euo pipefail
 #   cxx/include/ (a C++ stdlib, e.g. iostream)
 #   cxx/include-target/bits/c++config.h   (with _GLIBCXX11_USE_C99_STDLIB on)
 #   cxx/lib/libstdc++.a
-#   libgcc/lib64/lp64d/{libgcc.a,libgcc_eh.a}   (the -B multilib-relative search
-#                                                hits the musl archives first)
+#   libgcc/lib64/lp64d/{crtbegin.o,crtbeginS.o,crtbeginT.o,crtend.o,crtendS.o}
+#                                              (the crtstuff.c set, class-marked)
+#   libgcc/lib64/lp64d/{libgcc.a,libgcc_eh.a}   (class-marked; the -B
+#                                                multilib-relative search hits
+#                                                the musl archives first)
 #
 # Two modes: the musl-CFI build (bounded by MUSL_CFI_BUILD_TIMEOUT, measured
-# 562 s cold) must not run inside a deploy leg, whose outer LANE_DEPLOY_TIMEOUT
-# wrapper bounds the whole leg - so the deploys VERIFY and a standalone leg
-# BUILDS:
+# 508 s cold on the corrected recipe, 2026-12-05; the pre-crtstuff recipe
+# measured 562 s) must not run inside a deploy leg, whose outer
+# LANE_DEPLOY_TIMEOUT wrapper bounds the whole leg - so the deploys VERIFY and
+# a standalone leg BUILDS:
 #   (no argument)   build if absent (cache hit on a matching pinset + full
 #                   layout).  STANDALONE use only - wrap in
 #                   timeout "$MUSL_CFI_BUILD_TIMEOUT".
@@ -28,8 +32,10 @@ set -euo pipefail
 # The recipe is the bench gate's six build stages verbatim (fetch -> musl ->
 # binutils shim -> gcc (C-only, no-multilib) -> libgcc (subdir make, NM=/
 # SHLIB_LINK= overrides) -> libstdc++ (generic locale, -nostdinc++, installed
-# then DESTDIR-normalized).  The class flags are -march=rv64gc_zicfilp
-# -fcf-protection=branch.
+# then DESTDIR-normalized), extended by stage [5b]: the crtstuff.c object set
+# built at the target libgcc dir under the class flags (the toolchain's own
+# startfiles are unmarked and fault CPERR at exit under Zicfilp).  The class
+# flags are -march=rv64gc_zicfilp -fcf-protection=branch.
 
 ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$ROOT"
@@ -53,6 +59,15 @@ DEST="$ROOT/$BUILD_DIR/musl-cfi"
 
 # ---- resolve the GCC 16 toolchain and its matching source tree ----
 case "$RISCV64_GNU_PREFIX" in /*) ;; *) RISCV64_GNU_PREFIX="$ROOT/$RISCV64_GNU_PREFIX" ;; esac
+# The disassembler/reader are the cross toolchain's own: the host objdump
+# cannot disassemble RISC-V (a misleading "unmarked" death), and $SHIM exists
+# only after a build (a verify-mode reference would be unbound under set -u).
+OBJDUMP="${RISCV64_GNU_PREFIX}objdump"
+[ -x "$OBJDUMP" ] ||
+  die "cross objdump not found: $OBJDUMP (RISCV64_GNU_PREFIX=$RISCV64_GNU_PREFIX) - install the GCC 16 toolchain or override RISCV64_GNU_PREFIX"
+READELF="${RISCV64_GNU_PREFIX}readelf"
+[ -x "$READELF" ] ||
+  die "cross readelf not found: $READELF (RISCV64_GNU_PREFIX=$RISCV64_GNU_PREFIX) - install the GCC 16 toolchain or override RISCV64_GNU_PREFIX"
 GXX="${RISCV64_GNU_PREFIX}g++"
 [ -x "$GXX" ] ||
   die "cross g++ not found: $GXX (RISCV64_GNU_PREFIX=$RISCV64_GNU_PREFIX) - install the GCC 16 toolchain or override RISCV64_GNU_PREFIX"
@@ -73,7 +88,7 @@ BASE_VER=$(cat "$BASEVER_FILE")
 
 # ---- the cache model: pinset + a per-path completeness predicate ----
 pinset_json() {
-  printf '{"musl":"%s","musl_sha256":"%s","gcc":"%s","flags":"%s"}\n' \
+  printf '{"musl":"%s","musl_sha256":"%s","gcc":"%s","flags":"%s","crtstuff":"marked","libgcc":"class-marked"}\n' \
     "$MUSL_VERSION" "$MUSL_SHA256" "$GCC_VERSION" "$CLASS_CFLAGS"
 }
 # The completeness predicate is an EXPLICIT per-path existence test of the FULL
@@ -91,6 +106,9 @@ layout_ok() {
   [ -f "$DEST/cxx/lib/libstdc++.a" ] || return 1
   [ -f "$DEST/libgcc/lib64/lp64d/libgcc.a" ] || return 1
   [ -f "$DEST/libgcc/lib64/lp64d/libgcc_eh.a" ] || return 1
+  for o in crtbegin.o crtbeginS.o crtbeginT.o crtend.o crtendS.o; do
+    [ -f "$DEST/libgcc/lib64/lp64d/$o" ] || return 1
+  done
   return 0
 }
 pinset_ok() {
@@ -101,9 +119,49 @@ standalone_cmd() {
   printf 'timeout "%s" bash scripts/riscv64/stage_musl_cfi.sh' "$MUSL_CFI_BUILD_TIMEOUT"
 }
 
+# ---- the staged-object mark assertion: every success exit re-proves it ----
+# The staging contract is not "the objects exist" but "the objects are
+# marked": under Zicfilp the corpus self-arms landing pads, and the exit path
+# walks the .fini_array REVERSE, so the first indirect call at exit is
+# release_registered_frames (the staged libgcc.a's unwind-dw2-fde-dip.o) and
+# the next is __do_global_dtors_aux (crtbeginT.o is the measured static-link
+# pull; crtbegin.o carries the same function for the other link shapes).  An
+# unmarked first instruction is the artifact era's exit-path CPERR (classified
+# 31), so it is a hard staging failure at build, cache-hit AND verify time.
+assert_marked() {  # object-or-archive function
+  local obj=$1 fn=$2 first
+  # awk reads the whole disassembly (no early exit: a SIGPIPE'd objdump under
+  # pipefail would fail the assignment as if the object were unmarked).
+  first=$("$OBJDUMP" -d "$obj" 2>/dev/null | awk -v lab="<$fn>:" '
+    index($0, lab) { seen = 1; next }
+    seen && /^[[:space:]]*[0-9a-f]+:/ && !done { print $3; done = 1 }
+  ')
+  [ "$first" = lpad ] ||
+    die "$(basename "$obj"): $fn starts with '${first:-<none>}', not lpad - the object is unmarked (the class flags did not reach its compile)"
+}
+
+assert_mark_all() {
+  local o machine
+  for o in crtbegin.o crtbeginS.o crtbeginT.o crtend.o crtendS.o; do
+    [ -f "$DEST/libgcc/lib64/lp64d/$o" ] ||
+      die "$DEST/libgcc/lib64/lp64d/$o is missing - the [5b] crt stage did not produce the five-object set"
+    machine=$("$READELF" -h "$DEST/libgcc/lib64/lp64d/$o" |
+      awk -F: '/Machine:/ { gsub(/^[ \t]+/, "", $2); print $2 }')
+    case "$machine" in
+      *RISC-V*) ;;
+      *) die "$DEST/libgcc/lib64/lp64d/$o is '$machine', not RISC-V - a foreign crt object was staged" ;;
+    esac
+  done
+  for o in crtbegin.o crtbeginT.o; do
+    assert_marked "$DEST/libgcc/lib64/lp64d/$o" __do_global_dtors_aux  # first insn must be lpad
+  done
+  assert_marked "$DEST/libgcc/lib64/lp64d/libgcc.a" release_registered_frames  # first insn must be lpad
+}
+
 if [ "$MODE" = verify ]; then
   if pinset_ok && layout_ok; then
-    echo "riscv64/stage_musl_cfi: ok - cached LP toolchain at $DEST (pinset matches, layout complete)"
+    assert_mark_all
+    echo "riscv64/stage_musl_cfi: ok - cached LP toolchain at $DEST (pinset matches, layout complete, objects marked)"
     exit 0
   fi
   die "the musl-CFI staging at $DEST is absent or incomplete (or its pinset moved). Build it standalone first: $(standalone_cmd)"
@@ -111,7 +169,8 @@ fi
 
 # ---- build mode: cache hit or wholesale rebuild ----
 if pinset_ok && layout_ok; then
-  echo "riscv64/stage_musl_cfi: cache hit - $DEST (pinset matches, layout complete)"
+  assert_mark_all
+  echo "riscv64/stage_musl_cfi: cache hit - $DEST (pinset matches, layout complete, objects marked)"
   exit 0
 fi
 echo "riscv64/stage_musl_cfi: building the LP toolchain at $DEST (musl $MUSL_VERSION, GCC $GCC_VERSION, $CLASS_CFLAGS)"
@@ -155,13 +214,42 @@ done
 make -C "$DEST/gcc-build" -j"$JOBS" all-gcc configure-target-libgcc
 
 # ---- [5/6] libgcc (the subdir build; NM=/SHLIB_LINK= overrides) ----
+# The archives are rebuilt UNDER the class flags (CFLAGS is the knob the
+# libgcc Makefile itself documents for target options - INTERNAL_CFLAGS =
+# $(CFLAGS) ...): the corpus's .fini_array also carries
+# release_registered_frames from unwind-dw2-fde-dip.o, and musl's exit walk
+# hits it FIRST, so a class-unflagged libgcc.a keeps the exit hook alive even
+# with the crt objects marked.
 LGDIR="$DEST/gcc-build/$MUSL_TRIPLE/libgcc"
 [ -f "$LGDIR/Makefile" ] || die "the target libgcc subdir $LGDIR carries no Makefile - configure-target-libgcc did not run"
 PATH="$SHIM:$PATH" make -C "$LGDIR" -j"$JOBS" libgcc.a libgcc_eh.a libgcov.a \
-  NM="$SHIM/$MUSL_TRIPLE-nm" SHLIB_LINK=
+  CFLAGS="$CLASS_CFLAGS" NM="$SHIM/$MUSL_TRIPLE-nm" SHLIB_LINK=
 mkdir -p "$LGDIR/lib64/lp64d" "$DEST/libgcc/lib64/lp64d"
 for n in libgcc.a libgcc_eh.a; do
   cp -p "$LGDIR/$n" "$LGDIR/lib64/lp64d/$n"
+  cp -p "$LGDIR/$n" "$DEST/libgcc/lib64/lp64d/$n"
+done
+
+# ---- [5b/6] crtstuff.c object set, built under the class flags ----
+# A link with -static pulls the crt startfiles from the search path, and the
+# -B dir this staging stages into wins it: the set is the crtstuff.c products
+# only (crtbegin.o crtbeginS.o crtbeginT.o crtend.o crtendS.o - the static
+# non-PIE link's measured pull is crtbeginT.o).  crti.o/crtn.o stay the
+# toolchain's own: _init/_fini are direct-called scaffolding with no indirect
+# call for Zicfilp to guard.  The crt rules live in LIBGCC's Makefile (the gcc
+# dir's carries neither CRTSTUFF_CFLAGS nor EXTRA_PARTS); the configured value
+# carries unexpanded $(...) references, which re-expand correctly in the child
+# make, and `make -pn` prints the database twice - so capture exactly one line.
+crtstuff_base=$( { make -C "$LGDIR" -pn 2>/dev/null || true; } | sed -n 's/^CRTSTUFF_CFLAGS = //p' | tail -n1)
+[ -n "$crtstuff_base" ] ||
+  die "cannot read CRTSTUFF_CFLAGS from $LGDIR/Makefile (make -pn produced no value)"
+case "$crtstuff_base" in
+  *-fbuilding-libgcc*) ;;
+  *) die "the CRTSTUFF_CFLAGS read from $LGDIR/Makefile lacks -fbuilding-libgcc (got: $crtstuff_base) - not the crtstuff compile flags" ;;
+esac
+PATH="$SHIM:$PATH" make -C "$LGDIR" crtbegin.o crtbeginS.o crtbeginT.o crtend.o crtendS.o \
+  CRTSTUFF_CFLAGS="$crtstuff_base $CLASS_CFLAGS"
+for n in crtbegin.o crtbeginS.o crtbeginT.o crtend.o crtendS.o; do
   cp -p "$LGDIR/$n" "$DEST/libgcc/lib64/lp64d/$n"
 done
 
@@ -198,4 +286,5 @@ else
 fi
 
 layout_ok || die "the build finished but the layout contract is incomplete at $DEST"
-echo "riscv64/stage_musl_cfi: ok - LP toolchain staged at $DEST (musl $MUSL_VERSION, GCC $GCC_VERSION)"
+assert_mark_all
+echo "riscv64/stage_musl_cfi: ok - LP toolchain staged at $DEST (musl $MUSL_VERSION, GCC $GCC_VERSION, objects marked)"
