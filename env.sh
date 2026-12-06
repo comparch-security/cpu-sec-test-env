@@ -6,7 +6,11 @@
 # pins, URLs and timeouts live HERE - no script hard-codes them.
 
 # ---- bench pin (submodule commit; prerequisite for the whole lane set) ----
-# 90ce6db is the LP-enabled corpus class, "Add the LP-enabled (zicfilp-only)
+# aea30d4 is the registry amendment, "Remove the artifact-era LP outcome
+# declarations from the registry": 228 stale "31" entries removed across 228
+# records, removals-only; registry-only, so the eight riscv64-family stamps
+# at 90ce6db re-grade in the --registry-pin evidence mode.
+# Beneath it, 90ce6db is the LP-enabled corpus class, "Add the LP-enabled (zicfilp-only)
 # corpus class": `enable_riscv64_cfi=zicfilp` selects a fully static,
 # CFI-instrumented musl/libstdc++ corpus (built with the GCC 16 pin at
 # -march=rv64gc_zicfilp -fcf-protection=branch) whose corpus binaries carry
@@ -142,7 +146,7 @@
 # (f4c916a), the scheduler's corpus mode (a09f570) and the opcode-extraction
 # fix (74195c4).  The tracked registry is never swapped, so the submodule stays
 # clean through a deploy and any dirt in it is a real edit.
-BENCH_COMMIT=90ce6db55f8d7bd2a73341c2df3ea40ee4a9f6bd
+BENCH_COMMIT=aea30d415726fd9c062ad283188f61680953628c
 
 # Every lane run's preflight: `git -C benchmark status --short` must be empty
 # (the deploy legs, the run legs and each lane's post-clean assert all read

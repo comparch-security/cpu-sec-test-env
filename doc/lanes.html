@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-11-27">
+    <meta name="last-modified" content="2026-12-05">
     <title>Lanes | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -364,8 +364,10 @@
             <code>0xa</code>) — so no record can follow the arming call, and the
             probe prints unbuffered raw lines only and always exits 0; the verdict
             line is the contract. Measured verdict: <strong>GO(FCFI)</strong>
-            (stamps <code>20261126T232958Z</code> and, under the LP class,
-            <code>20261128T184546Z</code>) — the kernel LP prctl works on a
+            (stamps <code>20261126T232958Z</code> — pre-LP-corpus — and, under
+            the LP class, the artifact-era <code>20261128T184546Z</code>,
+            re-measured at the true LP stamp <code>20261204T182957Z</code>) —
+            the kernel LP prctl works on a
             zicfilp-only advertisement, which is the bench successor's gating
             fact.
         </p>
@@ -588,7 +590,7 @@
         </p>
     </main>
     <footer>
-        <p>Last updated: 2026-11-27 — keep in sync with <code>env.sh</code> and
+        <p>Last updated: 2026-12-05 — keep in sync with <code>env.sh</code> and
             <code>scripts/</code>.</p>
     </footer>
 </body>
