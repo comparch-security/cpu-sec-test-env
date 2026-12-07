@@ -13,12 +13,14 @@
 # cell of the release matrix, selected with enable_riscv64_cfi=zicfiss|zicfilp|
 # both on the corresponding ARCH (=yes stays the alias for both): lane names
 # <ARCH>-cfi (both) and <ARCH>-cfi-<condition>.  A condition fixes three
-# orthogonal things - the bench build class (zicfiss/both arm the Zicfiss
-# class via enable_riscv64_cfi=yes; zicfilp builds the LP-enabled class via
-# enable_riscv64_cfi=zicfilp), the platform ISA advertisement (CFI_EXTENSIONS
-# on the CPU request / the venue interposer), and the interpreter pairing
-# (every venue condition pairs the CFI-verified NEMU checkout; only the plain
-# lane keeps plain NEMU) - with their own lane-keyed build/ and results/ trees.
+# orthogonal things - the bench build class (`zicfiss` builds the dynamic armed
+# glibc class via enable_riscv64_cfi=zicfiss; `both` builds the static musl
+# both-edges class via enable_riscv64_cfi=yes; `zicfilp` builds the static musl
+# LP class via enable_riscv64_cfi=zicfilp), the platform ISA advertisement
+# (CFI_EXTENSIONS on the CPU request / the venue interposer), and the
+# interpreter pairing (every venue condition pairs the CFI-verified NEMU
+# checkout; only the plain lane keeps plain NEMU) - with their own lane-keyed
+# build/ and results/ trees.
 #
 # Every lane run's preflight: `git -C benchmark status --short` empty (one
 # environment, one pin) - see env.sh's bench-pin block for what counts as a
@@ -123,9 +125,9 @@ endif
 # travel per condition:
 #   ENABLE_FLAG     the bench build-class flag NAME (enable_riscv64_cfi) for
 #                   every condition - the flag NAME is the only contract every
-#                   consumer shares; its VALUE (zicfiss/both -> yes, zicfilp ->
-#                   the LP class) is derived by stage_corpus.sh from the lane
-#                   name and never forwards through the Makefile
+#                   consumer shares; its VALUE (zicfiss -> zicfiss, both ->
+#                   yes, zicfilp -> zicfilp) is derived by stage_corpus.sh from
+#                   the lane name and never forwards through the Makefile
 #   CFI_EXTENSIONS  the platform ISA advertisement list: zicfiss, zicfilp, or
 #                   zicfiss,zicfilp (forwarded only when non-empty, so the
 #                   plain lane's recipe output stays free of the name)

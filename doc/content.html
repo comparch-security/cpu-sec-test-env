@@ -68,9 +68,15 @@
                     <code>enable_riscv64_cfi=&lt;zicfiss|zicfilp|both&gt;</code>:
                     every condition builds the GCC 16 class under its
                     CFI-advertising platform (both keeps the bare name and the
-                    <code>rva23s64,zicfiss=on,zicfilp=on</code> CPU); the
-                    zicfilp-only conditions stage the LP-enabled static musl
-                    corpus and the qemu lane adds the LP-readiness probe</td>
+                    <code>rva23s64,zicfiss=on,zicfilp=on</code> CPU);
+                    <code>zicfiss</code> is the armed glibc class (dynamic,
+                    shadow stack armed at startup); the two musl-backed
+                    conditions (<code>zicfilp</code>, <code>both</code>) stage
+                    the fully static musl corpus against the env-owned staging
+                    — <code>both</code> compiles both MOP sets and arms the
+                    shadow stack and then landing pads, <code>zicfilp</code>
+                    arms landing pads alone — and the qemu zicfilp lane adds
+                    the LP-readiness probe</td>
                 <td><code>results/riscv64-cfi[-&lt;condition&gt;]/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>
@@ -87,7 +93,7 @@
                     pairs with the CFI-verified NEMU checkout (only the plain
                     lane keeps the plain interpreter); the venue DTS advertises
                     exactly the condition's extension list, patched in place for
-                    the zicfilp rows' raised guest memory</td>
+                    the musl-backed rows' (both and zicfilp) raised guest memory</td>
                 <td><code>results/riscv64-nemu-cfi[-&lt;condition&gt;]/&lt;stamp&gt;/</code></td>
             </tr>
             <tr>

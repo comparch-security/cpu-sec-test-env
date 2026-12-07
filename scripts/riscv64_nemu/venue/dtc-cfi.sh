@@ -18,13 +18,14 @@ set -euo pipefail
 # mutation carries no cross-run staleness.  Env-side by design: the
 # workload-builder pin stays frozen.
 #
-# The zicfilp LP class additionally needs a LARGER memory node than the default
-# 0x8000000 (128 MiB): the fully static corpus (~150-260 MB) would die in the
-# initramfs load/unpack path.  STRICTLY gated on CFI_EXTENSIONS exactly
-# `zicfilp` (the interposer runs for EVERY condition lane, so an unguarded
-# patch would repoint the zicfiss/both lanes' DTs and break the six classical
-# re-stamp lanes' memory invariance): the memory@ node's reg size is rewritten
-# to NEMU_VENUE_ZICFILP_MEM_SIZE in place, ahead of the layout check above.
+# The musl-backed classes (the zicfilp LP class and the =both musl both-edges
+# class) additionally need a LARGER memory node than the default 0x8000000
+# (128 MiB): the fully static corpus (~150-260 MB) would die in the initramfs
+# load/unpack path.  STRICTLY gated on CFI_EXTENSIONS being exactly `zicfilp` or
+# `zicfiss,zicfilp` (the interposer runs for EVERY condition lane, so an
+# unguarded patch would repoint the plain/=zicfiss DTs and break those re-stamp
+# lanes' memory invariance): the memory@ node's reg size is rewritten to
+# NEMU_VENUE_MUSL_CFI_MEM_SIZE in place, ahead of the layout check above.
 #
 # The advertisement list is CFI_EXTENSIONS (exported by the lane prepare
 # script, cross-checked against the lane name): zicfiss, zicfilp, or
@@ -74,14 +75,14 @@ done
 [ -n "$input" ] || { echo "dtc-cfi: no input .dts in the dtc argument list" >&2; exit 1; }
 
 # In-place rewrite of $input (the advertisement always; the memory node for the
-# zicfilp LP class only), then the real dtc compiles the SAME file so
+# musl-backed classes only), then the real dtc compiles the SAME file so
 # workload-builder's later read of it sees the patch.
 python3 - "$input" <<'PY'
 import os, re, sys
 
 src = sys.argv[1]
 ext_env = os.environ.get("CFI_EXTENSIONS", "")
-is_lp = ext_env == "zicfilp"
+is_musl = ext_env in ("zicfilp", "zicfiss,zicfilp")
 
 # The advertisement is the condition's list.  The canonical venue append order
 # is zicfilp before zicfiss (the boot-proven compiled spelling), applied here
@@ -119,13 +120,14 @@ text, n_isa = re.subn(r'(riscv,isa\s*=\s*)"([^"]*)"', add_legacy, text, count=1)
 if n_isa != 1:
     sys.exit("dtc-cfi: the DTS carries no riscv,isa string (cannot advertise the condition's extensions)")
 
-# The LP class's raised memory node, STRICTLY gated on CFI_EXTENSIONS=zicfilp.
-# address-cells=2 size-cells=2: keep the memory@ node's base (cells 0,1) and
-# rewrite its size (cells 2,3) to NEMU_VENUE_ZICFILP_MEM_SIZE.
-if is_lp:
-    newsize = int(os.environ.get("NEMU_VENUE_ZICFILP_MEM_SIZE", "0"), 0)
+# The musl-backed classes' raised memory node, STRICTLY gated on the two musl
+# values of CFI_EXTENSIONS.  address-cells=2 size-cells=2: keep the memory@
+# node's base (cells 0,1) and rewrite its size (cells 2,3) to
+# NEMU_VENUE_MUSL_CFI_MEM_SIZE.
+if is_musl:
+    newsize = int(os.environ.get("NEMU_VENUE_MUSL_CFI_MEM_SIZE", "0"), 0)
     if newsize <= 0:
-        sys.exit("dtc-cfi: the zicfilp lane needs NEMU_VENUE_ZICFILP_MEM_SIZE set (got %r)" % os.environ.get("NEMU_VENUE_ZICFILP_MEM_SIZE"))
+        sys.exit("dtc-cfi: the musl-backed class %r needs NEMU_VENUE_MUSL_CFI_MEM_SIZE set (got %r)" % (ext_env, os.environ.get("NEMU_VENUE_MUSL_CFI_MEM_SIZE")))
     def patch_mem(match):
         node = match.group(0)
         def reg_sub(rm):
@@ -138,7 +140,7 @@ if is_lp:
         return re.sub(r'reg\s*=\s*<([^>]+)>', reg_sub, node, count=1)
     text, n_mem = re.subn(r'[A-Za-z0-9,_-]*memory(?:@[^{]*)?\s*\{[^}]*\};', patch_mem, text, count=1)
     if n_mem != 1:
-        sys.exit("dtc-cfi: the DTS carries no memory node (cannot raise the zicfilp LP class's boot memory)")
+        sys.exit("dtc-cfi: the DTS carries no memory node (cannot raise the musl-backed class's boot memory)")
 
 with open(src, "w", encoding="utf-8") as fh:
     fh.write(text)

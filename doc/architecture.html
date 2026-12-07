@@ -74,9 +74,9 @@
             GCC source tree <code>GCC_TOOLCHAIN_SRC</code> the musl-CFI staging
             rebuilds from), the musl tarball pins
             (<code>MUSL_VERSION</code>/<code>MUSL_URL</code>/<code>MUSL_SHA256</code>)
-            and the staging bound (<code>MUSL_CFI_BUILD_TIMEOUT</code>), the LP
-            boot-memory values (<code>QEMU_MEM_RISCV64_ZICFILP</code>,
-            <code>NEMU_VENUE_ZICFILP_MEM_SIZE</code>), qemu, the
+            and the staging bound (<code>MUSL_CFI_BUILD_TIMEOUT</code>), the musl
+            boot-memory values (<code>QEMU_MEM_RISCV64_MUSL_CFI</code>,
+            <code>NEMU_VENUE_MUSL_CFI_MEM_SIZE</code>), qemu, the
             guest kernel and busybox, the OpenSBI firmware, the NEMU checkout and
             commit plus the CFI-verified NEMU checkout and its binary sha256,
             cheribuild and the CHERI images,
@@ -135,18 +135,20 @@
             enable_riscv64_cfi</code>), or the bench Makefile's guard would kill
             them. The flag travels as a <em>name/value pair</em>: the staging
             orchestrator derives <code>LANE_FLAG_VALUE</code> from the lane name
-            in a case outside the toolchain case (the armed conditions keep the
-            implicit <code>yes</code>, the zicfilp lanes derive
-            <code>zicfilp</code>) and exports
+            in a case outside the toolchain case (a three-value map: the
+            <code>-zicfiss</code> lanes derive <code>zicfiss</code>, the
+            <code>-zicfilp</code> lanes derive <code>zicfilp</code>, the both
+            condition keeps the implicit <code>yes</code>) and exports
             <code>$LANE_FLAG=$LANE_FLAG_VALUE</code> — the bench Makefile's
-            <code>=zicfilp</code> arm keys the LP-enabled class off that value.
+            class arms key each build class off that value.
             Every condition then selects the GCC 16 toolchain, a
             lane-keyed corpus tree, and — at run time — a CFI-advertising platform
-            composed from <code>CFI_EXTENSIONS</code>; the zicfilp conditions'
-            corpus is the LP-enabled static musl class, staged against the
+            composed from <code>CFI_EXTENSIONS</code>; the two musl-backed
+            conditions' (<code>both</code>, <code>zicfilp</code>) corpus is
+            the fully static musl class, staged against the
             env-owned <code>build/musl-cfi/</code> tree
             (<code>scripts/riscv64/stage_musl_cfi.sh</code>, exported to the
-            corpus build as <code>MUSL_CFI_ROOT</code>): the LP deploy legs
+            corpus build as <code>MUSL_CFI_ROOT</code>): the musl-backed deploy legs
             verify its pinset-and-layout contract and never build — a deploy leg
             sits inside the outer <code>LANE_DEPLOY_TIMEOUT</code> wrapper, so
             the build belongs to the standalone leg
@@ -162,31 +164,41 @@
             success exit, because without those marks the link pulls the
             toolchain's unmarked crt/libgcc and musl's exit walker dies on
             the unmarked <code>.fini_array</code> hooks (the exit-path
-            artifact closed 2026-12-05). After staging, both LP deploys run
-            <code>scripts/riscv64/assert_lp_class.sh</code> — the staged corpus
+            artifact closed 2026-12-05). After staging, the musl-backed deploys run
+            <code>scripts/riscv64/assert_class_identity.sh</code> in the condition's
+            mode — <code>--expect-musl-lp</code>: the staged corpus
             enumerated from the manifest (never a directory scan, never vacuous)
             proven fully static (no <code>PT_INTERP</code>, no <code>NEEDED</code>
             — the closure-empty fact), <code>zicfilp</code>-tagged, and
             pure-LP instrumented (<code>lpad</code> present,
             <code>sspush</code>/<code>sspopchk</code> absent on every
-            <code>cfi-</code> unit); the venue image builder re-runs the same
+            <code>cfi-</code> unit); <code>--expect-musl-both</code>: fully
+            static, both ISA tags, the aggregated lpad/sspush/sspopchk census;
+            and the armed glibc condition's deploy runs
+            <code>--expect-glibc</code> (dynamic <code>ld-linux</code>
+            interpreter, NEEDED present, <code>zicfiss</code>-tagged, the SS
+            census — the structural half of the mislink guard); the venue image
+            builder re-runs the same
             assert on its staged copy. The scratch tree's purge also removes
             <code>$SCRATCH/build</code> wholesale: the tar line copies the bench
             worktree's <code>build/</code>, and an inherited
             <code>build/musl-cfi</code> is exactly the inherited-generated-
-            artifact class the purge exists to kill. The zicfilp lanes boot
-            raised memory — the qemu lane via <code>QEMU_MEM_RISCV64_ZICFILP</code>,
+            artifact class the purge exists to kill. The musl-backed lanes boot
+            raised memory — the qemu lane via <code>QEMU_MEM_RISCV64_MUSL_CFI</code>,
             the venue lane via the dtc interposer's in-place memory-node rewrite
             (the patch reaches workload-builder's own memory-layout check, which
             reads the same on-disk DTS the interposed dtc compiles; the
-            non-LP venue conditions assert the unpatched 128 MiB node) — and
+            non-musl venue conditions — plain and =zicfiss — assert the
+            unpatched 128 MiB node) — and
             both image builders carry fit asserts bounding
             <code>2&times;corpus + kernel</code> against 7/8 of the memory (the
             archive stays resident while the kernel unpacks it). The qemu
             zicfilp lane additionally carries the LP-readiness probe payload;
-            its stamps record the valued flag line
-            (<code>enable_riscv64_cfi=zicfilp</code>) via the value-aware
-            version stamp.
+            each condition's stamps record its valued flag line via the
+            value-aware version stamp (<code>zicfiss</code> renders
+            <code>=zicfiss</code>, <code>zicfilp</code> renders
+            <code>=zicfilp</code>, the both composite falls to
+            <code>=yes</code> under exact-equality matching).
         </p>
         <p>
             The same discipline governs every lane's cleanup: the venue builds its
@@ -225,10 +237,13 @@
             <code>git</code> itself fails) and the run's outcome
             (<code>run-status: ok</code>, or <code>failed (rc=N)</code> from the
             collector's own final rc) — and lane-specific extras (runtime
-            variables, boot logs, guest status); the LP condition lanes'
+            variables, boot logs, guest status); the musl-backed condition
+            lanes' (both and zicfilp)
             <code>versions.txt</code> additionally carries the staging
-            fingerprint (<code>musl-cfi-pinset:</code> — its absence marks the
-            pre-2026-12-05 artifact-era LP stamps). On the host lanes the collector
+            fingerprint (<code>musl-cfi-pinset:</code> — the =zicfiss glibc
+            stamps carry none, their corpora never seeing the staging; on the
+            LP class its absence marks the
+            pre-2026-12-05 artifact-era stamps). On the host lanes the collector
             treats <code>results.json</code> and <code>results.dat</code> as
             required and parseable — absence, emptiness or malformed JSON fails
             the collection — and <code>variables.json</code> stays optional. On

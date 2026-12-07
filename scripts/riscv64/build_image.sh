@@ -10,21 +10,23 @@ set -euo pipefail
 #   2. stages the corpus with scripts/common/stage_corpus.sh (the tracked
 #      registry verbatim + the runner's corpus-keyed units + the registry's
 #      side files + the declared support files + the verified manifest);
-#      The GCC 16 conditions (riscv64-cfi / riscv64-cfi-zicfiss AND the
-#      zicfilp LP class) stage through the bench's CFI build class -
-#      --enable-flag enable_riscv64_cfi, whose VALUE (yes|zicfilp) the staging
+#      Every condition lane (riscv64-cfi =both musl both-edges,
+#      riscv64-cfi-zicfiss =zicfiss armed glibc, riscv64-cfi-zicfilp =zicfilp
+#      musl LP) stages through the bench's CFI build class - --enable-flag
+#      enable_riscv64_cfi, whose VALUE (zicfiss|zicfilp|yes) the staging
 #      orchestrator derives from the lane - and build with the GCC 16 toolchain,
 #      which covers EVERY consumer below (shim, scheduler build, crt1.o
-#      baseline, glibc closure); the zicfilp LP class additionally consumes the
-#      env-owned musl-CFI staging (staged by stage_musl_cfi.sh, verified here);
-#      only the plain riscv64 lane runs the gcc-13 class;
+#      baseline, glibc closure); the musl-backed classes (riscv64-cfi,
+#      riscv64-cfi-zicfilp) additionally consume the env-owned musl-CFI staging
+#      (staged by stage_musl_cfi.sh, verified here); only the plain riscv64 lane
+#      runs the gcc-13 class;
 #   3. cross-builds the scheduler (run-test) and lib/common/libcfi.so with
 #      `make -B` (GNU make does not rebuild on variable changes alone), always
 #      with the bench's ARCH=riscv64 token;
 #   4. asserts the pinned -cpu model's RVA23 profile (rva23s64/rva23u64 - the
 #      toolchain's glibc baseline is RVA23U64) and that every staged ELF's
 #      Tag_RISCV_arch extensions fit the toolchain's own crt1.o baseline (plus,
-#      for the armed class only, the allowlist zicfilp/zicfiss/zimop,
+#      for the non-LP condition classes only, the allowlist zicfilp/zicfiss/zimop,
 #      which every class-built ELF carries and the baseline does not) - an
 #      illegal-instruction inside the guest is undiagnosable after the fact;
 #   5. stages the rootfs: /init (guest/init), static busybox + applet links,
@@ -183,24 +185,30 @@ trap cleanup EXIT
 
 # ---- corpus (tracked registry verbatim + keyed units + side/support files) ----
 # Every condition lane stages through the bench class flag (whose VALUE the
-# orchestrator derives); the LP (zicfilp) class also needs the env-owned
+# orchestrator derives); the musl-backed classes (riscv64-cfi =both musl
+# both-edges and riscv64-cfi-zicfilp =zicfilp musl LP) also need the env-owned
 # musl-CFI staging, which this deploy VERIFIES (never builds - an inner
 # MUSL_CFI_BUILD_TIMEOUT body cannot fire inside the outer LANE_DEPLOY_TIMEOUT
-# wrapper; the standalone staging leg builds it).  The staging orchestrator
-# keys its own scratch tree on the lane name.
-if [ "$LANE" = riscv64-cfi-zicfilp ]; then
-  bash "$ROOT/scripts/riscv64/stage_musl_cfi.sh" --verify
-fi
-# The staging-era fingerprint (LP lane only): the pinset hash the --verify above
-# just certified, carried into versions.host.txt so a stamp names the staging
-# that built its corpus.  Derived here under set -e - an unreadable pinset fails
-# the deploy closed.  Nothing rebuilds the staging between this deploy and its
-# run, so the run collector's derivation names the same era.
-if [ "$LANE" = riscv64-cfi-zicfilp ]; then
-  MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" | cut -c1-16) ||
-    die "cannot read the musl-CFI pinset $ROOT/$BUILD_DIR/musl-cfi/pinset.json - the --verify above succeeded, so the file vanished mid-deploy"
-  export MUSL_CFI_PINSET
-fi
+# wrapper; the standalone staging leg builds it).  The staging orchestrator keys
+# its own scratch tree on the lane name.
+case "$LANE" in
+  riscv64-cfi-zicfilp|riscv64-cfi)
+    bash "$ROOT/scripts/riscv64/stage_musl_cfi.sh" --verify
+    ;;
+esac
+# The staging-era fingerprint (the musl-backed classes only): the pinset hash
+# the --verify above just certified, carried into versions.host.txt so a stamp
+# names the staging that built its corpus.  Derived here under set -e - an
+# unreadable pinset fails the deploy closed.  Nothing rebuilds the staging
+# between this deploy and its run, so the run collector's derivation names the
+# same era.
+case "$LANE" in
+  riscv64-cfi-zicfilp|riscv64-cfi)
+    MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" | cut -c1-16) ||
+      die "cannot read the musl-CFI pinset $ROOT/$BUILD_DIR/musl-cfi/pinset.json - the --verify above succeeded, so the file vanished mid-deploy"
+    export MUSL_CFI_PINSET
+    ;;
+esac
 STAGE_ARGS=("$LANE" "$CORPUS")
 [ -z "$EXPECT_FLAG" ] || STAGE_ARGS+=(--enable-flag "$EXPECT_FLAG")
 bash "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}"
@@ -208,14 +216,19 @@ bash "$ROOT/scripts/common/stage_corpus.sh" "${STAGE_ARGS[@]}"
 # close this script's copy now so no build child below inherits the lock.
 # Without an inherited lock fd 9 IS this script's lock and stays open to exit.
 if [ "$LOCK_INHERITED" = 1 ]; then exec 9>&-; fi
-if [ "$LANE" = riscv64-cfi-zicfilp ]; then
-  # The LP class identity, asserted on the staged binaries (not on any sys_info,
-  # which carries no compile flags): every enumerated unit is fully static
-  # (no PT_INTERP, no NEEDED), carries the zicfilp ISA tag, and every cfi-*
-  # unit is a pure-LP lpad census (lpad present, sspush/sspopchk absent) -
-  # the static shape + -fcf-protection=branch signature.  An accidentally
-  # dynamic or shadow-stack corpus must not pass as the LP class.
-  bash "$ROOT/scripts/riscv64/assert_lp_class.sh" \
+# The class identity, asserted on the staged binaries (not on any sys_info,
+# which carries no compile flags); the mode names the lane's class:
+#   riscv64-cfi-zicfilp  --expect-musl-lp    fully static + zicfilp + pure-LP
+#   riscv64-cfi          --expect-musl-both  fully static + both tags + both MOPs
+#   riscv64-cfi-zicfiss  --expect-glibc      dynamic glibc + zicfiss + SS ops
+IDENTITY_MODE=""
+case "$LANE" in
+  riscv64-cfi-zicfilp) IDENTITY_MODE=--expect-musl-lp ;;
+  riscv64-cfi)         IDENTITY_MODE=--expect-musl-both ;;
+  riscv64-cfi-zicfiss) IDENTITY_MODE=--expect-glibc ;;
+esac
+if [ -n "$IDENTITY_MODE" ]; then
+  bash "$ROOT/scripts/riscv64/assert_class_identity.sh" "$IDENTITY_MODE" \
     "$CORPUS/test" "$CORPUS/manifest.json" "$RISCV64_OBJDUMP" "$READELF"
 fi
 
@@ -282,10 +295,11 @@ case "$CPU_BASE" in
 esac
 # The class's own ISA additions: the GCC 16 toolchain's crt1.o baseline does
 # not carry them, but every class-built ELF's Tag_RISCV_arch does (measured).
-# The armed classes (zicfiss/both) allowlist zicfilp/zicfiss/zimop; the zicfilp
-# LP class is -march=rv64gc_zicfilp -fcf-protection=branch only, so its
-# allowlist is ` zicfilp ` alone (a stray sspush/zimop tag is a class defect).
-# The plain gcc-13 lane needs none.  Anything outside the lane's set still dies.
+# The non-LP condition classes (=zicfiss armed glibc and =both musl both-edges)
+# allowlist zicfilp/zicfiss/zimop; the zicfilp LP class is
+# -march=rv64gc_zicfilp -fcf-protection=branch only, so its allowlist is
+# ` zicfilp ` alone (a stray sspush/zimop tag is a class defect).  The plain
+# gcc-13 lane needs none.  Anything outside the lane's set still dies.
 CLASS_EXTS=""
 if [ "$CORPUS_TOOLCHAIN" = gcc16 ]; then
   if [ "$LANE" = riscv64-cfi-zicfilp ]; then CLASS_EXTS=" zicfilp "; else CLASS_EXTS=" zicfilp zicfiss zimop "; fi
@@ -460,21 +474,27 @@ find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 ( cd "$STAGE" && find . | LC_ALL=C sort | cpio -o -H newc --reproducible --owner=0:0 ) > "$CPIO"
 [ -s "$CPIO" ] || die "rootfs.cpio is empty"
 
-# ---- LP fit assert (zicfilp lane only): the static corpus fits the raised -m ----
+# ---- musl-class fit assert (the =both and =zicfilp lanes): the static corpus
+# fits the raised -m ----
 # The initramfs stays resident while the kernel unpacks it, so the boot's peak
-# memory is ~2x the archive plus the kernel Image; bound that against the LP
-# lane's QEMU_MEM_RISCV64_ZICFILP (MB) byte size with 1/8 headroom.  An
-# oversized corpus becomes a fast deploy refusal here instead of an OOM boot
-# (the fit bound is calibrated from the first LP boots' observed peak).
-if [ "$LANE" = riscv64-cfi-zicfilp ]; then
-  # QEMU_MEM_RISCV64_ZICFILP is the MB pin; the byte bound is mb * 1024 * 1024 * 7 / 8
-  mem_bytes=$(( QEMU_MEM_RISCV64_ZICFILP * 1024 * 1024 ))
-  cpio_bytes=$(stat -c%s "$CPIO")
-  image_bytes=$(stat -c%s "$IMAGE")
-  if [ $(( 2 * cpio_bytes + image_bytes )) -ge $(( mem_bytes * 7 / 8 )) ]; then
-    die "the LP corpus does not fit: 2*cpio (${cpio_bytes}B) + Image (${image_bytes}B) exceeds 7/8 of QEMU_MEM_RISCV64_ZICFILP=${QEMU_MEM_RISCV64_ZICFILP} MB (${mem_bytes}B) - raise the pin from measured evidence; never loosen the fit"
-  fi
-fi
+# memory is ~2x the archive plus the kernel Image; bound that against the
+# musl-backed classes' QEMU_MEM_RISCV64_MUSL_CFI (MB) byte size with 1/8
+# headroom.  An oversized corpus becomes a fast deploy refusal here instead of
+# an OOM boot (calibrated from the first musl boots' observed peak).  The gate
+# is an EXACT-equality case on the whole lane name - a prefix form would hand
+# the =zicfiss lane the raised pin and silently break the memory-invariance
+# claim for the plain/=zicfiss lanes.
+case "$LANE" in
+  riscv64-cfi-zicfilp|riscv64-cfi)
+    # QEMU_MEM_RISCV64_MUSL_CFI is the MB pin; the bound is mb*1024*1024*7/8
+    mem_bytes=$(( QEMU_MEM_RISCV64_MUSL_CFI * 1024 * 1024 ))
+    cpio_bytes=$(stat -c%s "$CPIO")
+    image_bytes=$(stat -c%s "$IMAGE")
+    if [ $(( 2 * cpio_bytes + image_bytes )) -ge $(( mem_bytes * 7 / 8 )) ]; then
+      die "the musl CFI corpus does not fit: 2*cpio (${cpio_bytes}B) + Image (${image_bytes}B) exceeds 7/8 of QEMU_MEM_RISCV64_MUSL_CFI=${QEMU_MEM_RISCV64_MUSL_CFI} MB (${mem_bytes}B) - raise the pin from measured evidence; never loosen the fit"
+    fi
+    ;;
+esac
 
 # ---- image manifest (sha256s + pins) ----
 python3 - "$MANIFEST" "$LANE" "$IMAGE" "$CPIO" "$CORPUS/manifest.json" "$CPU_REQ" <<'PY'

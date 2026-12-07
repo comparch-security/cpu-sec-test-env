@@ -2,12 +2,14 @@
 set -euo pipefail
 # stage_musl_cfi.sh [--verify]
 #
-# Stages the zicfilp LP class's musl-CFI toolchain into build/musl-cfi/, under
+# Stages the musl-backed CFI classes' musl-CFI toolchain (the zicfilp LP class
+# and the =both musl both-edges class share it) into build/musl-cfi/, under
 # the house artifact model: the pins live in env.sh (MUSL_VERSION / MUSL_URL /
 # MUSL_SHA256 / GCC_TOOLCHAIN_SRC), the build cache is untracked here, and any
 # pinset move (or an incomplete layout) invalidates it WHOLESALE.  The layout is
-# the bench class-knob's output contract (benchmark/Makefile's
-# enable_riscv64_cfi=zicfilp block):
+# the bench class-knobs' output contract (benchmark/Makefile's
+# enable_riscv64_cfi=zicfilp and =both blocks; only the =both corpus TUs compile
+# the both MOP set - the staging itself is built -fcf-protection=branch):
 #   sysroot/usr/include/features.h, sysroot/usr/lib/libc.a    (musl, -static)
 #   cxx/include/ (a C++ stdlib, e.g. iostream)
 #   cxx/include-target/bits/c++config.h   (with _GLIBCXX11_USE_C99_STDLIB on)
@@ -74,7 +76,7 @@ GXX="${RISCV64_GNU_PREFIX}g++"
 GCC_VERSION=$("$GXX" --version | head -n1 | awk '{print $NF}')
 case "$GCC_VERSION" in
   16.*) ;;
-  *) die "the cross g++ reports '$GCC_VERSION', not 16.x (the LP class needs the GCC 16 pin)" ;;
+  *) die "the cross g++ reports '$GCC_VERSION', not 16.x (the musl-backed classes need the GCC 16 pin)" ;;
 esac
 case "$GCC_TOOLCHAIN_SRC" in /*) ;; *) GCC_TOOLCHAIN_SRC="$ROOT/$GCC_TOOLCHAIN_SRC" ;; esac
 BASEVER_FILE="$GCC_TOOLCHAIN_SRC/gcc/BASE-VER"
@@ -173,7 +175,7 @@ if pinset_ok && layout_ok; then
   echo "riscv64/stage_musl_cfi: cache hit - $DEST (pinset matches, layout complete, objects marked)"
   exit 0
 fi
-echo "riscv64/stage_musl_cfi: building the LP toolchain at $DEST (musl $MUSL_VERSION, GCC $GCC_VERSION, $CLASS_CFLAGS)"
+echo "riscv64/stage_musl_cfi: building the musl-CFI toolchain at $DEST (musl $MUSL_VERSION, GCC $GCC_VERSION, $CLASS_CFLAGS)"
 rm -rf "$DEST"
 mkdir -p "$DEST/extract" "$DEST/sysroot" "$DEST/cxx" "$DEST/cxx-build" "$DEST/cxx-install" "$DEST/gcc-build"
 printf '%s\n' "$(pinset_json)" > "$DEST/pinset.json"

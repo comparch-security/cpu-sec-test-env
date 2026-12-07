@@ -4,9 +4,33 @@
 # `$(shell . ./env.sh && echo $$VAR)`.  POSIX sh only: keep every line
 # sourceable from plain /bin/sh (no bashisms, no side effects).  All version
 # pins, URLs and timeouts live HERE - no script hard-codes them.
+#
+# This file is embedded VERBATIM (`cat env.sh`) into every published stamp's
+# versions.txt by scripts/common/version_stamp.sh, so it must stay
+# credential-free: no tokens, secrets, passwords, API keys or authorization
+# material ever go here.
 
 # ---- bench pin (submodule commit; prerequisite for the whole lane set) ----
-# aea30d4 is the registry amendment, "Remove the artifact-era LP outcome
+# b3ccaf1 is the armed-class split, "Split the armed CFI class: =zicfiss keeps
+# glibc, =both arms both edges": a NEW `=zicfiss` value keeps the pre-split
+# armed glibc branch verbatim (dynamic, -march=rv64gc_zicfilp_zicfiss
+# -fcf-protection=full -DCSB_CFI_SELF_ARM -fPIE -pie, the three conflict guards
+# preserved), while `=yes`/`=both` moves to the shared `=branch` musl staging
+# (marked crtstuff + class-marked libgcc) with both MOP sets in the corpus and
+# the composed CSB_CFI_SELF_ARM_BOTH blob (SS chain, then the LPE chain; the
+# class REQUIRES the both-extension advertisement - a =both corpus on a
+# zicfiss-only platform is a configuration error and dies loudly).  The genuine
+# forward-edge 31 surface is dead by design: the static musl link has NX rodata,
+# so the three FORWARD cfi-*rodata rows measure 16 (ACCERR fetch fault
+# pre-empting the landing-pad check) and the backward
+# cfi-return-to-instruction-in-rodata member measures 30 (the SS return check
+# fires before any target fetch).  Registry untouched: the delta is source
+# (Makefile, lib/posix/signal.cpp, acc/get-ra-offset.cpp, docs, plan archives),
+# so the consuming env cycle is a real re-stamp of the four armed lanes - the
+# two =both lanes (the first forward-edge-armed measurement) and the two
+# =zicfiss lanes (byte-identical corpus, record-identity expected against their
+# predecessors) - while the plain/LP/host/CHERI stamps are kept.
+# Beneath it, aea30d4 is the registry amendment, "Remove the artifact-era LP outcome
 # declarations from the registry": 228 stale "31" entries removed across 228
 # records, removals-only; registry-only, so the eight riscv64-family stamps
 # at 90ce6db re-grade in the --registry-pin evidence mode.
@@ -146,7 +170,7 @@
 # (f4c916a), the scheduler's corpus mode (a09f570) and the opcode-extraction
 # fix (74195c4).  The tracked registry is never swapped, so the submodule stays
 # clean through a deploy and any dirt in it is a real edit.
-BENCH_COMMIT=aea30d415726fd9c062ad283188f61680953628c
+BENCH_COMMIT=b3ccaf1550e87f003a74c6ede26325caa9975b3c
 
 # Every lane run's preflight: `git -C benchmark status --short` must be empty
 # (the deploy legs, the run legs and each lane's post-clean assert all read
@@ -219,22 +243,24 @@ AARCH64_SYSROOT=/usr/aarch64-linux-gnu
 # wins).  Load-bearing for three things: the guest kernel CC (the
 # CONFIG_RISCV_USER_CFI Kconfig gate is a cc-option probe that gcc-13 fails, so
 # the symbol silently vanishes); every condition lane's corpus toolchain (the
-# zicfiss/both armed class AND the zicfilp LP class - gcc-13 emits no
-# lpad/sspush and cannot build the -fcf-protection=branch musl-CFI class); and
+# =zicfiss armed glibc class, the =both musl both-edges class AND the zicfilp
+# LP class - gcc-13 emits no lpad/sspush and cannot build the
+# -fcf-protection=branch musl-CFI class); and
 # the LP-readiness probe.  Only the plain lanes keep the apt gcc-13 pins
 # (RISCV64_CXX/CC/AS/OBJDUMP above), so busybox and the plain-class corpus do
 # not move.
 : "${RISCV64_GNU_PREFIX:=../riscv/bin/riscv64-unknown-linux-gnu-}"
 
-# ---- musl-CFI staging (the zicfilp LP class's static libc/libstdc++) ----
+# ---- musl-CFI staging (the musl-backed classes' static libc/libstdc++) ----
 # scripts/riscv64/stage_musl_cfi.sh builds build/musl-cfi/ from the pinned musl
 # tarball and the GCC 16 toolchain source, under the house artifact model:
 # tracked pins + shas here, the build cache untracked there, invalidated
 # wholesale by any pinset move.  The GCC source check is
 # $GCC_TOOLCHAIN_SRC/gcc/BASE-VER, which must equal the cross g++'s reported
 # version (16.x); GCC_TOOLCHAIN_SRC is the GCC source ROOT (a directory whose
-# own gcc/ sub-tree carries BASE-VER), repo-relative like NEMU_DIR.  The LP
-# deploys never build it - they call `stage_musl_cfi.sh --verify` and fail fast;
+# own gcc/ sub-tree carries BASE-VER), repo-relative like NEMU_DIR.  The
+# musl-backed deploys (the =both musl both-edges and zicfilp LP lanes) never
+# build it - they call `stage_musl_cfi.sh --verify` and fail fast;
 # the standalone leg (wrapped in timeout "$MUSL_CFI_BUILD_TIMEOUT") builds it
 # cold, and the pin carries headroom over the measured cold staging (508 s on the corrected recipe, 2026-12-05).
 MUSL_VERSION=1.2.6
@@ -332,19 +358,21 @@ QEMU_CPU_AARCH64_BTI=max
 QEMU_BIOS_RISCV64=build/riscv64/fw_jump.bin
 QEMU_MACH_RISCV64=virt
 QEMU_MEM_RISCV64=256
-# The zicfilp LP class's boot memory, per venue.  The LP corpus is ~147 fully
-# static units (the bench gate's STL probe measures 1.75 MB) -> an archive of
-# ~150-260 MB, which does not fit the plain pins (qemu -m 256 MB; the venue
-# guest's 128 MiB DTS memory node) - the boot would die in the initramfs
-# load/unpack path.  STRICTLY zicfilp-gated: the zicfiss-only and both venue
-# builds keep the unpatched 128 MiB node, so the six classical re-stamp lanes'
-# memory configuration is unchanged.  The qemu lane composes -m from
-# QEMU_MEM_RISCV64_ZICFILP (MB) on the zicfilp condition only; the venue
-# interposer (venue/dtc-cfi.sh) patches the DTS memory node to
-# NEMU_VENUE_ZICFILP_MEM_SIZE (bytes; NEMU models ~8 TB of DRAM lazily, so the
-# DTS node is the only cap) only when CFI_EXTENSIONS is exactly `zicfilp`.
-QEMU_MEM_RISCV64_ZICFILP=1024
-NEMU_VENUE_ZICFILP_MEM_SIZE=0x40000000
+# The musl-backed classes' boot memory, per venue (the zicfilp LP class and the
+# =both musl both-edges class).  The static corpus is ~147 fully static units
+# (the bench gate's STL probe measures 1.75 MB) -> an archive of ~150-260 MB,
+# which does not fit the plain pins (qemu -m 256 MB; the venue guest's 128 MiB
+# DTS memory node) - the boot would die in the initramfs load/unpack path.
+# STRICTLY musl-gated: the plain and =zicfiss lanes keep the unpatched 128 MiB
+# node (and the plain 256 MB -m), so their memory configuration is unchanged.
+# The qemu lane composes -m from QEMU_MEM_RISCV64_MUSL_CFI (MB) on the two musl
+# conditions only; the venue interposer (venue/dtc-cfi.sh) patches the DTS
+# memory node to NEMU_VENUE_MUSL_CFI_MEM_SIZE (bytes; NEMU models ~8 TB of DRAM
+# lazily, so the DTS node is the only cap) only when CFI_EXTENSIONS is
+# `zicfilp` or `zicfiss,zicfilp`.  Each fit assert bounds 2x corpus + Image
+# against 7/8 of the pin.
+QEMU_MEM_RISCV64_MUSL_CFI=1024
+NEMU_VENUE_MUSL_CFI_MEM_SIZE=0x40000000
 
 
 # ---- kernel pin (guest kernel for the riscv64 system lane) ----
@@ -413,7 +441,7 @@ export AARCH64_CXX AARCH64_CC AARCH64_AS AARCH64_OBJDUMP AARCH64_SYSROOT
 export QEMU_SYSTEM_RISCV64 QEMU_AARCH64 QEMU_CPU_RISCV64 QEMU_CPU_RISCV64_CFI_BASE
 export QEMU_CPU_AARCH64_MTE QEMU_CPU_AARCH64_PA QEMU_CPU_AARCH64_BTI
 export QEMU_BIOS_RISCV64 QEMU_MACH_RISCV64 QEMU_MEM_RISCV64
-export QEMU_MEM_RISCV64_ZICFILP NEMU_VENUE_ZICFILP_MEM_SIZE
+export QEMU_MEM_RISCV64_MUSL_CFI NEMU_VENUE_MUSL_CFI_MEM_SIZE
 export KERNEL_VERSION KERNEL_URL KERNEL_SHA256
 export BUSYBOX_VERSION BUSYBOX_URL BUSYBOX_SHA256
 export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_USER KBUILD_BUILD_HOST SOURCE_DATE_EPOCH

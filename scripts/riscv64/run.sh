@@ -115,47 +115,98 @@ cleanup() {
     for f in results.json results.dat variables.json guest-status.txt boot.log lpprobe.out; do
       [ -f "$SHARE/$f" ] && cp -f "$SHARE/$f" "$DEST/"
     done
-    # The staging-era fingerprint (LP lane only): the pinset hash the deploy
-    # verified.  This body runs under set +e, so the derivation must fail LOUD -
-    # a missing/unreadable pinset stamps the house sentinel, never a silent
-    # absence (absence is the artifact-era mark, and a post-fix stamp must not
-    # be able to impersonate it).
-    if [ "$LANE" = riscv64-cfi-zicfilp ]; then
-      MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" 2>/dev/null | cut -c1-16)
-      [ -n "$MUSL_CFI_PINSET" ] ||
-        MUSL_CFI_PINSET="unavailable (missing $BUILD_DIR/musl-cfi/pinset.json)"
-      export MUSL_CFI_PINSET
-    fi
+    # The staging-era fingerprint (the musl-backed classes only: the =zicfilp
+    # LP class and the =both musl both-edges class): the pinset hash the deploy
+    # verified.  This body runs under set +e, so every derivation must fail
+    # LOUD - a missing/unreadable pinset or a reference that disagrees fails the
+    # lane (rc=1), never a silent absence (absence is the artifact-era mark, and
+    # a post-fix stamp must not be able to impersonate it).  The live pinset is
+    # compared against the DEPLOY-BAKED reference the image carries
+    # (bench/versions.host.txt inside the CPIO): deploy and run take the lane
+    # lock separately, so this turns the between-legs single-operator assumption
+    # into a check.
+    case "$LANE" in
+      riscv64-cfi-zicfilp|riscv64-cfi)
+        MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" 2>/dev/null | cut -c1-16)
+        if [ -z "$MUSL_CFI_PINSET" ]; then
+          echo "ERROR: cannot read the musl-CFI pinset $BUILD_DIR/musl-cfi/pinset.json for the musl-backed lane $LANE" >&2
+          rc=1
+        else
+          export MUSL_CFI_PINSET
+          # The reference is extracted FROM THE CPIO the guest actually boots -
+          # never from the scratch stage tree, which a `make clean` between the
+          # legs removes.  Each failure mode is diagnosed distinctly: an
+          # unreadable archive, a non-zero cpio rc (missing member or non-GNU
+          # cpio), empty output, an archive that reads but carries no
+          # musl-cfi-pinset: line, or a value that disagrees with the live one.
+          if [ ! -r "$CPIO" ]; then
+            echo "ERROR: the deployed rootfs $CPIO is not readable - cannot verify the deploy-baked musl-CFI pinset (re-run make ARCH=$LANE deploy)" >&2
+            rc=1
+          else
+            cpio_rc=0
+            baked="$(cpio -i --to-stdout bench/versions.host.txt < "$CPIO" 2>/dev/null)" || cpio_rc=$?
+            if [ "$cpio_rc" -ne 0 ]; then
+              echo "ERROR: cannot extract bench/versions.host.txt from $CPIO (cpio rc=$cpio_rc) - the member is missing or the host cpio is not GNU cpio (re-run make ARCH=$LANE deploy)" >&2
+              rc=1
+            elif [ -z "$baked" ]; then
+              echo "ERROR: $CPIO carries an empty bench/versions.host.txt - the deploy baked no host record (re-run make ARCH=$LANE deploy)" >&2
+              rc=1
+            else
+              baked_pinset=$(printf '%s\n' "$baked" | sed -n 's/^musl-cfi-pinset: //p' | head -n1)
+              if [ -z "$baked_pinset" ]; then
+                echo "ERROR: the deploy-baked $CPIO:bench/versions.host.txt carries no musl-cfi-pinset: line - the image predates the staging fingerprint (re-run make ARCH=$LANE deploy)" >&2
+                rc=1
+              elif [ "$baked_pinset" != "$MUSL_CFI_PINSET" ]; then
+                echo "ERROR: the musl-CFI staging moved between deploy and run: live pinset $MUSL_CFI_PINSET, deploy-baked $baked_pinset (re-deploy, or restore the staging)" >&2
+                rc=1
+              fi
+            fi
+          fi
+        fi
+        ;;
+    esac
+    # The stamp: its rc is captured (a non-zero stamp publishes NO versions.txt
+    # - either complete-with-failed-status or absent, never a headerless
+    # fragment), so a mislabel cannot slip through behind a published exit 0.
+    # BOTH new failures set rc and fall through to the clean/assert tail below
+    # (a die/exit mid-trap would skip the mandated benchmark clean).
+    stamp_rc=0
     ENABLE_FLAG="${ENABLE_FLAG:-}" CFI_EXTENSIONS="${CFI_EXTENSIONS:-}" RUN_STATUS="$rc" \
-      bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt"
-    # A stamp must name the firmware it booted: the -bios pin plus the sha256
-    # of the fw_jump.bin that was actually on disk for this run.
-    {
-      echo "# firmware"
-      echo "firmware: $QEMU_BIOS_RISCV64"
-      if [ -f "$QEMU_BIOS_RISCV64" ]; then
-        echo "firmware-sha256: $(sha256sum "$QEMU_BIOS_RISCV64" | cut -d' ' -f1)"
-      else
-        echo "firmware-sha256: unavailable (not a file: $QEMU_BIOS_RISCV64)"
-      fi
-      echo "firmware-opensbi-commit: $NEMU_OPENSBI_COMMIT"
-    } >> "$DEST/versions.txt"
-    # A stamp must name the emulator it ran: the pin is a repo-relative path
-    # into the generated tree, and the distro qemu-system-riscv package line
-    # records a host prerequisite, not the executing binary - so the binary's
-    # own version line and sha256 are the authoritative record (the same shape
-    # as the NEMU lane's `# nemu` section).
-    {
-      echo "# emulator"
-      echo "emulator: $QEMU_SYSTEM_RISCV64"
-      if [ -f "$QEMU_SYSTEM_RISCV64" ]; then
-        echo "emulator-version: $("$QEMU_SYSTEM_RISCV64" --version 2>/dev/null | head -1)"
-        echo "qemu-sha256: $(sha256sum "$QEMU_SYSTEM_RISCV64" | cut -d' ' -f1)"
-      else
-        echo "emulator-version: unavailable (not a file: $QEMU_SYSTEM_RISCV64)"
-        echo "qemu-sha256: unavailable (not a file: $QEMU_SYSTEM_RISCV64)"
-      fi
-    } >> "$DEST/versions.txt"
+      bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt" || stamp_rc=$?
+    if [ "$stamp_rc" -ne 0 ]; then
+      echo "ERROR: version_stamp.sh failed (rc=$stamp_rc) - no versions.txt is published for this run" >&2
+      rm -f "$DEST/versions.txt"
+      [ "$rc" -ne 0 ] || rc=1
+    else
+      # A stamp must name the firmware it booted: the -bios pin plus the sha256
+      # of the fw_jump.bin that was actually on disk for this run.
+      {
+        echo "# firmware"
+        echo "firmware: $QEMU_BIOS_RISCV64"
+        if [ -f "$QEMU_BIOS_RISCV64" ]; then
+          echo "firmware-sha256: $(sha256sum "$QEMU_BIOS_RISCV64" | cut -d' ' -f1)"
+        else
+          echo "firmware-sha256: unavailable (not a file: $QEMU_BIOS_RISCV64)"
+        fi
+        echo "firmware-opensbi-commit: $NEMU_OPENSBI_COMMIT"
+      } >> "$DEST/versions.txt"
+      # A stamp must name the emulator it ran: the pin is a repo-relative path
+      # into the generated tree, and the distro qemu-system-riscv package line
+      # records a host prerequisite, not the executing binary - so the binary's
+      # own version line and sha256 are the authoritative record (the same shape
+      # as the NEMU lane's `# nemu` section).
+      {
+        echo "# emulator"
+        echo "emulator: $QEMU_SYSTEM_RISCV64"
+        if [ -f "$QEMU_SYSTEM_RISCV64" ]; then
+          echo "emulator-version: $("$QEMU_SYSTEM_RISCV64" --version 2>/dev/null | head -1)"
+          echo "qemu-sha256: $(sha256sum "$QEMU_SYSTEM_RISCV64" | cut -d' ' -f1)"
+        else
+          echo "emulator-version: unavailable (not a file: $QEMU_SYSTEM_RISCV64)"
+          echo "qemu-sha256: unavailable (not a file: $QEMU_SYSTEM_RISCV64)"
+        fi
+      } >> "$DEST/versions.txt"
+    fi
     # Publication is the one irreversible act: a missing stamp must not leave
     # a silently incomplete "full" stamp behind an exit 0.
     if [ ! -s "$DEST/versions.txt" ]; then
@@ -207,14 +258,16 @@ else
     esac
   done
 fi
-# The LP (zicfilp) class's static corpus (~150-260 MB) does not fit the plain
-# 256 MB pin; compose -m from QEMU_MEM_RISCV64_ZICFILP on that condition only,
-# so every other lane's memory configuration is unchanged.
-if [ "$LANE" = riscv64-cfi-zicfilp ]; then
-  MEM_PIN="$QEMU_MEM_RISCV64_ZICFILP"
-else
-  MEM_PIN="$QEMU_MEM_RISCV64"
-fi
+# The musl-backed classes' static corpus (~150-260 MB) does not fit the plain
+# 256 MB pin; compose -m from QEMU_MEM_RISCV64_MUSL_CFI on those conditions only
+# (the =zicfilp LP class and the =both musl both-edges class), so every other
+# lane's memory configuration is unchanged.  An EXACT-equality case on the whole
+# lane name: a prefix form would hand the =zicfiss lane the raised pin and
+# silently break the memory-invariance claim for the plain/=zicfiss lanes.
+case "$LANE" in
+  riscv64-cfi-zicfilp|riscv64-cfi) MEM_PIN="$QEMU_MEM_RISCV64_MUSL_CFI" ;;
+  *) MEM_PIN="$QEMU_MEM_RISCV64" ;;
+esac
 # shellcheck disable=SC2086
 set +e
 timeout "$LANE_RUN_TIMEOUT" "$QEMU_SYSTEM_RISCV64" \

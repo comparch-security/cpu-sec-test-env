@@ -44,30 +44,45 @@ cd "$ROOT"
 # shellcheck source=../../env.sh
 . ./env.sh
 
+# The flag line's class map is validated BEFORE the output block opens $OUT: an
+# unknown advertisement value must fail closed with NOTHING written - the
+# collectors' [ -s ] guards would accept a non-empty partial versions.txt, so a
+# headerless fragment behind a published exit 0 is the one shape to rule out.
+case "${CFI_EXTENSIONS:-}" in
+  ""|zicfiss|zicfilp|zicfiss,zicfilp) ;;
+  *)
+    echo "version_stamp: CFI_EXTENSIONS='${CFI_EXTENSIONS}' is not a known class value ('' | zicfiss | zicfilp | zicfiss,zicfilp)" >&2
+    exit 2
+    ;;
+esac
+
 mkdir -p -- "$(dirname -- "$OUT")"
 {
   echo "# lane: ${LANE}"
   if [ -n "${CFI_EXTENSIONS:-}" ]; then
     echo "cfi-extensions: ${CFI_EXTENSIONS:-}"
   fi
-  # The LP lanes' staging-era fingerprint: the musl-CFI pinset hash the deploy
-  # verified, carried by the callers (LP lanes only) so a stamp names which
-  # staging built its corpus.  Caller-gated: an empty value emits no line - the
-  # artifact-era stamps' absence of this line is their era mark, and it must
-  # not be impersonable.
+  # The musl-backed lanes' staging-era fingerprint: the musl-CFI pinset hash the
+  # deploy verified, carried by the callers (the musl-backed lanes only) so a
+  # stamp names which staging built its corpus; the =zicfiss glibc stamps'
+  # absence of this line is their CORRECT class record.  Caller-gated: an empty
+  # value emits no line - the artifact-era stamps' absence of this line is their
+  # era mark, and it must not be impersonable.
   if [ -n "${MUSL_CFI_PINSET:-}" ]; then
     echo "musl-cfi-pinset: ${MUSL_CFI_PINSET:-}"
   fi
   if [ -n "${ENABLE_FLAG:-}" ]; then
-    # The flag line tells the truth about the class: the LP condition pairs
-    # CFI_EXTENSIONS=zicfilp with the enable_riscv64_cfi flag's `zicfilp`
-    # value (a fully static musl-CFI corpus); every other forwarded flag is
-    # the `=yes` armed/plain form.
-    if [ "${CFI_EXTENSIONS:-}" = zicfilp ]; then
-      echo "${ENABLE_FLAG}=zicfilp"
-    else
-      echo "${ENABLE_FLAG}=yes"
-    fi
+    # The flag line tells the truth about the class: exact equality on the FULL
+    # carrier value - `zicfiss` for the armed glibc class, `zicfilp` for the
+    # musl LP class, everything else `=yes` for the musl both-edges class (its
+    # carrier is the composite `zicfiss,zicfilp`, which CONTAINS both single
+    # tokens, so any substring/prefix form would mislabel it) and for the host
+    # and aarch64 lanes' empty advertisement.
+    case "${CFI_EXTENSIONS:-}" in
+      zicfiss) echo "${ENABLE_FLAG}=zicfiss" ;;
+      zicfilp) echo "${ENABLE_FLAG}=zicfilp" ;;
+      *)       echo "${ENABLE_FLAG}=yes" ;;
+    esac
   fi
   echo "# pins (env.sh)"
   cat env.sh

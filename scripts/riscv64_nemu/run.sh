@@ -243,28 +243,65 @@ cleanup() {
       cp -f "$RUN_DIR/meta.json" "$DEST/"
       cp -f "$OUT/meta.json" "$DEST/meta.deploy.json"
     fi
-    # The staging-era fingerprint (LP lane only): the pinset hash the deploy
-    # verified.  This body runs under set +e, so the derivation must fail LOUD -
-    # a missing/unreadable pinset stamps the house sentinel, never a silent
-    # absence (absence is the artifact-era mark, and a post-fix stamp must not
-    # be able to impersonate it).
-    if [ "$LANE" = riscv64-nemu-cfi-zicfilp ]; then
-      MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" 2>/dev/null | cut -c1-16)
-      [ -n "$MUSL_CFI_PINSET" ] ||
-        MUSL_CFI_PINSET="unavailable (missing $BUILD_DIR/musl-cfi/pinset.json)"
-      export MUSL_CFI_PINSET
-    fi
+    # The staging-era fingerprint (the musl-backed classes only: the =zicfilp
+    # LP class and the =both musl both-edges class): the pinset hash the deploy
+    # verified.  This body runs under set +e, so every derivation must fail
+    # LOUD - a missing/unreadable pinset, a deploy meta without the record, or a
+    # reference that disagrees fails the lane (rc=1), never a silent absence
+    # (absence is the artifact-era mark, and a post-fix stamp must not be able
+    # to impersonate it).  The live pinset is compared against the deploy-side
+    # record the venue baked into $OUT/meta.json (musl_cfi_pinset): deploy and
+    # run take the lane lock separately, so this turns the between-legs
+    # single-operator assumption into a check.
+    case "$LANE" in
+      riscv64-nemu-cfi-zicfilp|riscv64-nemu-cfi)
+        MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" 2>/dev/null | cut -c1-16)
+        if [ -z "$MUSL_CFI_PINSET" ]; then
+          echo "ERROR: cannot read the musl-CFI pinset $BUILD_DIR/musl-cfi/pinset.json for the musl-backed lane $LANE" >&2
+          rc=1
+        else
+          export MUSL_CFI_PINSET
+          # json.load beside the fw_payload_bin accessor shape: the reference
+          # is a JSON FIELD the venue writes (venue/build-image.sh), absent for
+          # the plain and =zicfiss lanes.
+          deploy_pinset_rc=0
+          deploy_pinset=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("musl_cfi_pinset") or "")' "$OUT/meta.json") || deploy_pinset_rc=$?
+          if [ "$deploy_pinset_rc" -ne 0 ]; then
+            echo "ERROR: cannot read musl_cfi_pinset from the deploy meta $OUT/meta.json (rc=$deploy_pinset_rc) - re-run make ARCH=$LANE deploy" >&2
+            rc=1
+          elif [ -z "$deploy_pinset" ]; then
+            echo "ERROR: the deploy meta $OUT/meta.json records no musl_cfi_pinset for the musl-backed lane $LANE - re-run the deploy" >&2
+            rc=1
+          elif [ "$deploy_pinset" != "$MUSL_CFI_PINSET" ]; then
+            echo "ERROR: the musl-CFI staging moved between deploy and run: live pinset $MUSL_CFI_PINSET, deploy meta $deploy_pinset (re-deploy, or restore the staging)" >&2
+            rc=1
+          fi
+        fi
+        ;;
+    esac
+    # The stamp: its rc is captured (a non-zero stamp publishes NO versions.txt -
+    # either complete-with-failed-status or absent, never a headerless fragment),
+    # and the nemu append section below is skipped on failure.  BOTH new
+    # failures set rc and fall through to the clean/assert tail (a die/exit
+    # mid-trap would skip the mandated benchmark clean).
+    stamp_rc=0
     ENABLE_FLAG="${ENABLE_FLAG:-}" CFI_EXTENSIONS="${CFI_EXTENSIONS:-}" RUN_STATUS="$rc" \
-      bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt"
-    nemu_bin_path=$(realpath "$NEMU_BIN" 2>/dev/null || printf '%s\n' "$NEMU_BIN")
-    {
-      echo "# nemu"
-      echo "nemu-bin: $nemu_bin_path"
-      echo "nemu-pin: $NEMU_PIN"
-      echo "nemu-commit: $(git -C "$NEMU_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
-      echo "nemu-describe: $(git -C "$NEMU_DIR" describe --always --dirty 2>/dev/null || echo unknown)"
-      echo "nemu-sha256: $(sha256sum "$NEMU_BIN" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
-    } >> "$DEST/versions.txt"
+      bash scripts/common/version_stamp.sh "$LANE" "$DEST/versions.txt" || stamp_rc=$?
+    if [ "$stamp_rc" -ne 0 ]; then
+      echo "ERROR: version_stamp.sh failed (rc=$stamp_rc) - no versions.txt is published for this run" >&2
+      rm -f "$DEST/versions.txt"
+      [ "$rc" -ne 0 ] || rc=1
+    else
+      nemu_bin_path=$(realpath "$NEMU_BIN" 2>/dev/null || printf '%s\n' "$NEMU_BIN")
+      {
+        echo "# nemu"
+        echo "nemu-bin: $nemu_bin_path"
+        echo "nemu-pin: $NEMU_PIN"
+        echo "nemu-commit: $(git -C "$NEMU_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+        echo "nemu-describe: $(git -C "$NEMU_DIR" describe --always --dirty 2>/dev/null || echo unknown)"
+        echo "nemu-sha256: $(sha256sum "$NEMU_BIN" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
+      } >> "$DEST/versions.txt"
+    fi
     # Publication is the one irreversible act: a failed copy or stamp write
     # must not leave a silently incomplete "full" stamp behind an exit 0.
     if [ "$rc" -eq 0 ]; then

@@ -16,9 +16,10 @@ set -euo pipefail
 # tree and no condition publishes into another's.  Every condition lane
 # (CFI_EXTENSIONS non-empty) stages through the bench's CFI build class and
 # boots the workspace NEMU-cfi interpreter (env.sh NEMU_CFI_*); only the plain
-# lane runs the plain class on the plain pinned interpreter.  The zicfilp LP
-# class additionally verifies the env-owned musl-CFI staging before the corpus
-# build and asserts the class identity on the staged binaries.  A cold OUT is
+# lane runs the plain class on the plain pinned interpreter.  The musl-backed
+# classes (the =both musl both-edges class and the zicfilp LP class) additionally
+# verify the env-owned musl-CFI staging before the corpus build and assert the
+# class identity on the staged binaries.  A cold OUT is
 # seeded from the plain lane's $OUT/src when present.
 # Offline precondition, per OUT: with the seed (or a prior build of that OUT)
 # in place the deploy needs no network; a cold OUT without the seed needs
@@ -57,9 +58,9 @@ cd "$ROOT"
 die() { echo "riscv64_nemu/prepare ($LANE): $*" >&2; exit 1; }
 
 # The condition's bench class flag must accompany its lane name: an unarmed
-# gcc-13 duplicate must not pass as an armed deploy, and every condition lane
-# carries the flag - its value selects the class (`yes` = the Zicfiss class,
-# `zicfilp` = the LP-enabled class).
+# gcc-13 duplicate must not pass as a condition deploy, and every condition lane
+# carries the flag - its value selects the class (`zicfiss` = the armed glibc
+# class, `yes` = the musl both-edges class, `zicfilp` = the musl LP class).
 case "$LANE" in
   riscv64-nemu)             EXPECT_FLAG="" ;;
   riscv64-nemu-cfi)         EXPECT_FLAG=enable_riscv64_cfi ;;
@@ -86,8 +87,8 @@ esac
 # interpreter - the plain pinned interpreter compiles Zicfilp out
 # (CONFIG_RV_ZICFILP unset), so its lpad decodes as a no-op and the zicfilp LP
 # row could never deliver 31; only the plain lane pairs with the plain pinned
-# interpreter.  The same predicate selects the corpus toolchain: every
-# condition lane is a GCC 16 class (the armed class and the LP musl-CFI class),
+# interpreter.  The same predicate selects the corpus toolchain: every condition
+# lane is a GCC 16 class (the armed glibc, musl both-edges and musl LP classes),
 # the plain lane is gcc-13.
 CFI_EXTENSIONS="${CFI_EXTENSIONS:-}"
 case "$CFI_EXTENSIONS" in
@@ -284,8 +285,9 @@ if [ "$CFI_CONDITION" = 1 ]; then
   fi
 fi
 # ---- the cross knobs: one toolchain per condition (the env pins are the source) ----
-# The plain-class conditions keep the gcc-13 pins byte-for-byte.  An ARMED
-# condition's corpus is staged by the GCC 16 toolchain (stage_corpus.sh,
+# The plain lane keeps the gcc-13 pins byte-for-byte.  Every condition class's
+# corpus (the armed glibc, musl both-edges and musl LP classes) is staged by the
+# GCC 16 toolchain (stage_corpus.sh,
 # below), so its whole guest moves with it: the guest scheduler/libcfi cross
 # build, the
 # NEEDED/PT_INTERP glibc closure (resolved through $CXX -print-file-name - the
@@ -337,12 +339,15 @@ if [ "$LANE" != riscv64-nemu ] && [ -d "$PLAIN_OUT/src" ] && [ ! -e "$OUT/src" ]
 fi
 
 # ---- the two build legs, each in its own session ----
-# The LP class needs the env-owned musl-CFI staging: VERIFY it (never build - an
-# inner MUSL_CFI_BUILD_TIMEOUT body cannot fire inside the outer
-# LANE_DEPLOY_TIMEOUT wrapper; the standalone staging leg builds it), fail fast.
-if [ "$LANE" = riscv64-nemu-cfi-zicfilp ]; then
-  bash "$ROOT/scripts/riscv64/stage_musl_cfi.sh" --verify
-fi
+# The musl-backed classes (the =both musl both-edges class and the zicfilp LP
+# class) need the env-owned musl-CFI staging: VERIFY it (never build - an inner
+# MUSL_CFI_BUILD_TIMEOUT body cannot fire inside the outer LANE_DEPLOY_TIMEOUT
+# wrapper; the standalone staging leg builds it), fail fast.
+case "$LANE" in
+  riscv64-nemu-cfi-zicfilp|riscv64-nemu-cfi)
+    bash "$ROOT/scripts/riscv64/stage_musl_cfi.sh" --verify
+    ;;
+esac
 STAGE_ARGS=("$LANE" "$CORPUS")
 [ -z "$EXPECT_FLAG" ] || STAGE_ARGS+=(--enable-flag "$EXPECT_FLAG")
 echo "== staging the corpus"
@@ -365,12 +370,20 @@ else
     *) die "the staged corpus was not built by the plain gcc-13 toolchain (manifest toolchain='$corpus_toolchain') - the plain lane must not carry a class corpus" ;;
   esac
 fi
-# The LP class identity, asserted on the staged binaries (fully static +
-# zicfilp ISA tag + pure-LP lpad census over cfi-*), so an accidentally dynamic
-# or shadow-stack corpus cannot pass as the LP class.  The venue image builder
-# asserts it again on the verbatim copy it stages.
-if [ "$LANE" = riscv64-nemu-cfi-zicfilp ]; then
-  bash "$ROOT/scripts/riscv64/assert_lp_class.sh" \
+# The class identity, asserted on the staged binaries (one mode per class:
+# fully static + zicfilp + pure-LP for the LP class; fully static + both tags +
+# both MOP sets for the =both musl both-edges class; dynamic glibc + zicfiss +
+# shadow-stack ops for the =zicfiss armed glibc class), so a wrong-class corpus
+# cannot pass.  The venue image builder asserts it again on the verbatim copy it
+# stages.
+IDENTITY_MODE=""
+case "$LANE" in
+  riscv64-nemu-cfi-zicfilp) IDENTITY_MODE=--expect-musl-lp ;;
+  riscv64-nemu-cfi)         IDENTITY_MODE=--expect-musl-both ;;
+  riscv64-nemu-cfi-zicfiss) IDENTITY_MODE=--expect-glibc ;;
+esac
+if [ -n "$IDENTITY_MODE" ]; then
+  bash "$ROOT/scripts/riscv64/assert_class_identity.sh" "$IDENTITY_MODE" \
     "$CORPUS/test" "$CORPUS/manifest.json" "$OBJDUMP" "$READELF"
 fi
 echo "== building the guest image"

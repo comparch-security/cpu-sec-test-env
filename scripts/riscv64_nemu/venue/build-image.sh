@@ -49,9 +49,10 @@
 # to CFI.  The plain lane compiles an advertisement-free DT and asserts the
 # NEGATIVE - with the advertisement its pinned interpreter (no ssp CSR) panics
 # at the first userspace return.  Every condition lane (non-empty CFI_EXTENSIONS)
-# pairs the CFI-verified interpreter (Q1); for the zicfilp LP class the
-# interposer also patches the memory node to NEMU_VENUE_ZICFILP_MEM_SIZE (the
-# static corpus does not fit the 128 MiB node), and this builder asserts it.
+# pairs the CFI-verified interpreter (Q1); for the musl-backed classes (the
+# zicfilp LP class and the =both musl both-edges class) the interposer also
+# patches the memory node to NEMU_VENUE_MUSL_CFI_MEM_SIZE (the static corpus
+# does not fit the 128 MiB node), and this builder asserts it.
 
 set -euo pipefail
 
@@ -389,11 +390,18 @@ while IFS= read -r -d '' f; do closure_check+=("$f"); done \
     < <(find "$DEST/lib" "$CLOSURE_DIR" -maxdepth 1 -type f -print0 | sort -zu)
 assert_closure_reachable "${closure_check[@]}"
 echo "   staged libs ($CLOSURE_REL): $(find "$DEST/lib" "$CLOSURE_DIR" -maxdepth 1 -type f -printf '%f\n' | sort -u | tr '\n' ' ')"
-# The LP class identity, asserted again on the VERBATIM copy this builder
-# stages (fully static + zicfilp ISA tag + pure-LP lpad census over cfi-*) -
-# the deploy-log empty-closure evidence (a static corpus has no NEEDED).
-if [ "$CFI_EXTENSIONS" = zicfilp ]; then
-  bash "$ROOT/scripts/riscv64/assert_lp_class.sh" \
+# The class identity, asserted again on the VERBATIM copy this builder stages -
+# the symmetric second proof on every condition class: the three-value predicate
+# carries the per-class mode (the LP lane's copy-regression proof, extended, not
+# special-cased).
+IDENTITY_MODE=""
+case "$CFI_EXTENSIONS" in
+  zicfilp)         IDENTITY_MODE=--expect-musl-lp ;;
+  zicfiss,zicfilp) IDENTITY_MODE=--expect-musl-both ;;
+  zicfiss)         IDENTITY_MODE=--expect-glibc ;;
+esac
+if [ -n "$IDENTITY_MODE" ]; then
+  bash "$ROOT/scripts/riscv64/assert_class_identity.sh" "$IDENTITY_MODE" \
     "$DEST/bench/test" "$DEST/manifest.json" "$OBJDUMP" "$READELF"
 fi
 
@@ -427,19 +435,24 @@ find "$OUT/rootfs" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 ( cd "$OUT/rootfs" && find . | LC_ALL=C sort | cpio -o -H newc --owner=0:0 --reproducible ) > "$DEST/rootfs.cpio"
 echo "   rootfs.cpio: $(stat -c%s "$DEST/rootfs.cpio") bytes"
 
-# LP fit assert (zicfilp lane only): the static corpus fits the raised DTS node.
-# The initramfs stays resident while the kernel unpacks it, so the boot's peak
-# is ~2x the archive plus the kernel Image; bound that against the byte pin
-# NEMU_VENUE_ZICFILP_MEM_SIZE = 0x40000000 (1 GiB) with 1/8 headroom.  An
-# oversized corpus becomes a fast deploy refusal here instead of an OOM boot.
-if [ "$CFI_EXTENSIONS" = zicfilp ]; then
-  mem_bytes=$(( NEMU_VENUE_ZICFILP_MEM_SIZE ))
-  cpio_bytes=$(stat -c%s "$DEST/rootfs.cpio")
-  image_bytes=$(stat -c%s "$OUT/kernel/Image")
-  if [ $(( 2 * cpio_bytes + image_bytes )) -ge $(( mem_bytes * 7 / 8 )) ]; then
-    die "the LP corpus does not fit: 2*cpio (${cpio_bytes}B) + Image (${image_bytes}B) exceeds 7/8 of NEMU_VENUE_ZICFILP_MEM_SIZE=${NEMU_VENUE_ZICFILP_MEM_SIZE} (${mem_bytes}B) - raise the pin from measured evidence; never loosen the fit"
-  fi
-fi
+# musl-class fit assert (the zicfilp and zicfiss,zicfilp conditions): the static
+# corpus fits the raised DTS node.  The initramfs stays resident while the
+# kernel unpacks it, so the boot's peak is ~2x the archive plus the kernel
+# Image; bound that against the byte pin NEMU_VENUE_MUSL_CFI_MEM_SIZE =
+# 0x40000000 (1 GiB) with 1/8 headroom.  An oversized corpus becomes a fast
+# deploy refusal here instead of an OOM boot.  An EXACT-equality case on the
+# whole value - a prefix/substring form would hand the =zicfiss lane the raised
+# node and silently break its memory invariance.
+case "$CFI_EXTENSIONS" in
+  zicfilp|zicfiss,zicfilp)
+    mem_bytes=$(( NEMU_VENUE_MUSL_CFI_MEM_SIZE ))
+    cpio_bytes=$(stat -c%s "$DEST/rootfs.cpio")
+    image_bytes=$(stat -c%s "$OUT/kernel/Image")
+    if [ $(( 2 * cpio_bytes + image_bytes )) -ge $(( mem_bytes * 7 / 8 )) ]; then
+      die "the musl CFI corpus does not fit: 2*cpio (${cpio_bytes}B) + Image (${image_bytes}B) exceeds 7/8 of NEMU_VENUE_MUSL_CFI_MEM_SIZE=${NEMU_VENUE_MUSL_CFI_MEM_SIZE} (${mem_bytes}B) - raise the pin from measured evidence; never loosen the fit"
+    fi
+    ;;
+esac
 
 echo "== [8/8] assemble fw_payload.bin"
 # The kernel's runtime footprint is larger than its Image file -- BSS lives
@@ -523,12 +536,14 @@ for ext in zicfiss zicfilp; do
     esac
 done
 
-# The memory node: the zicfilp LP class needs NEMU_VENUE_ZICFILP_MEM_SIZE (the
-# static corpus does not fit 128 MiB); every other condition keeps the
-# unpatched 0x8000000 (128 MiB) node, so the six classical re-stamp lanes'
-# memory configuration stays unchanged.  dts_extract_config reads the COMPILED
-# tree's memory@ node (the interposer patches the on-disk .dts before dtc runs,
-# and workload-builder's own layout check reads the same file).
+# The memory node: the musl-backed classes (the zicfilp LP class and the =both
+# musl both-edges class) need NEMU_VENUE_MUSL_CFI_MEM_SIZE (the static corpus
+# does not fit 128 MiB); every other condition (plain and =zicfiss) keeps the
+# unpatched 0x8000000 (128 MiB) node, so those re-stamp lanes' memory
+# configuration stays unchanged.  An EXACT-equality case on the whole value.
+# dts_extract_config reads the COMPILED tree's memory@ node (the interposer
+# patches the on-disk .dts before dtc runs, and workload-builder's own layout
+# check reads the same file).
 dtb_mem_tmp=$(mktemp)
 printf '%s\n' "$dtb_dts" > "$dtb_mem_tmp"
 dtb_mem_cfg=$(dts_extract_config "$dtb_mem_tmp") ||
@@ -536,13 +551,33 @@ dtb_mem_cfg=$(dts_extract_config "$dtb_mem_tmp") ||
 rm -f "$dtb_mem_tmp"
 read -r _dtb_mem_base dtb_mem_size _dtb_clint <<< "$dtb_mem_cfg"
 dtb_mem_size=$(( dtb_mem_size ))
-if [ "$CFI_EXTENSIONS" = zicfilp ]; then
-    [ "$dtb_mem_size" -eq $(( NEMU_VENUE_ZICFILP_MEM_SIZE )) ] ||
-        die "the compiled guest DTB $DTB memory node is ${dtb_mem_size}B but the zicfilp LP class requires NEMU_VENUE_ZICFILP_MEM_SIZE=${NEMU_VENUE_ZICFILP_MEM_SIZE} - the venue's dtc interposer (venue/dtc-cfi.sh) did not patch the memory node in place ahead of the builder's layout check"
-else
-    [ "$dtb_mem_size" -eq $(( 0x8000000 )) ] ||
-        die "the compiled guest DTB $DTB memory node is ${dtb_mem_size}B but condition '${CFI_EXTENSIONS:-<plain>}' must keep the unpatched 128 MiB (0x8000000) node - a LP-scoped memory patch on a non-LP lane would break the re-stamp lanes' memory invariance"
-fi
+case "$CFI_EXTENSIONS" in
+    zicfilp|zicfiss,zicfilp)
+        [ "$dtb_mem_size" -eq $(( NEMU_VENUE_MUSL_CFI_MEM_SIZE )) ] ||
+            die "the compiled guest DTB $DTB memory node is ${dtb_mem_size}B but the musl-backed class '$CFI_EXTENSIONS' requires NEMU_VENUE_MUSL_CFI_MEM_SIZE=${NEMU_VENUE_MUSL_CFI_MEM_SIZE} - the venue's dtc interposer (venue/dtc-cfi.sh) did not patch the memory node in place ahead of the builder's layout check"
+        ;;
+    *)
+        [ "$dtb_mem_size" -eq $(( 0x8000000 )) ] ||
+            die "the compiled guest DTB $DTB memory node is ${dtb_mem_size}B but condition '${CFI_EXTENSIONS:-<plain>}' must keep the unpatched 128 MiB (0x8000000) node - a musl-scoped memory patch on a non-musl lane would break the re-stamp lanes' memory invariance"
+        ;;
+esac
+
+# The deploy-side staging fingerprint, for the musl-backed classes only: the
+# pinset hash build/musl-cfi/pinset.json carries, recorded in meta.json as a
+# JSON FIELD (run.sh reads it via json.load beside its fw_payload_bin accessor -
+# a textual line-scan would be the wrong layer).  Absent for the plain and
+# =zicfiss lanes.  The derivation dies closed, mirroring build_image.sh's
+# deploy-side die: a musl-backed image whose staging vanished mid-deploy must
+# not publish.
+MUSL_CFI_PINSET=""
+case "$CFI_EXTENSIONS" in
+    zicfilp|zicfiss,zicfilp)
+        MUSL_CFI_PINSET=$(sha256sum "$ROOT/$BUILD_DIR/musl-cfi/pinset.json" 2>/dev/null | cut -c1-16 || true)
+        [ -n "$MUSL_CFI_PINSET" ] ||
+            die "cannot read the musl-CFI pinset $ROOT/$BUILD_DIR/musl-cfi/pinset.json - the musl-backed class '$CFI_EXTENSIONS' needs the env-owned staging"
+        export MUSL_CFI_PINSET
+        ;;
+esac
 
 python3 - "$DEST" "$NEMU_BIN" "$ROOT/benchmark" "$CXX" \
     "$WB_COMMIT" "$OPENSBI_COMMIT" "$LCA_COMMIT" \
@@ -575,6 +610,11 @@ meta = {
         "busybox": busybox_pin,
     },
 }
+# The musl-backed classes' staging fingerprint (a JSON field, never a text
+# line): absent for the plain and =zicfiss lanes, which never see the staging.
+pinset = os.environ.get("MUSL_CFI_PINSET") or None
+if pinset:
+    meta["musl_cfi_pinset"] = pinset
 with open(os.path.join(dest, "meta.json"), "w") as f:
     json.dump(meta, f, indent=2, sort_keys=True); f.write("\n")
 print("   fw_payload.bin: %d bytes, sha256 %s" % (os.path.getsize(os.path.join(dest, "fw_payload.bin")), meta["fw_payload_bin"]["sha256"][:16]))

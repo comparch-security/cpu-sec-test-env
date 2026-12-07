@@ -11,15 +11,17 @@ variants), riscv64 (a Linux guest under qemu-system-riscv64, on the built OpenSB
 firmware), riscv64-nemu (the absorbed in-repo NEMU venue package — the workspace's
 XiangShan NEMU interpreting a Linux guest) — each of those two families also in three
 CFI condition variants selected by the valued flag
-`enable_riscv64_cfi=<zicfiss|zicfilp|both>` (the bench's RISC-V ISA-CFI dimension:
-`both` keeps the bare `-cfi` name and pairs a both-extension advertisement with the
-armed corpus — its binaries carry both MOP sets but its `.init_array` entry
-runtime-arms the Zicfiss shadow stack only; the landing-pad self-arm wiring is the
-`=both` arc, not yet landed; a condition fixes the bench build class, the
+`enable_riscv64_cfi=<zicfiss|zicfilp|both>` (the bench's RISC-V ISA-CFI dimension,
+three build classes: `zicfiss` is the armed glibc class — dynamic, its `.init_array`
+entry arms the Zicfiss shadow stack; `both` keeps the bare `-cfi` name and pairs a
+both-extension advertisement with the musl both-edges class — its binaries carry
+both MOP sets and its composed `.init_array` blob arms the shadow stack and then
+landing pads (LPE); `zicfilp` is the LP-enabled static musl class; a condition fixes
+the bench build class, the
 platform ISA advertisement and, on the venue, the interpreter pairing — every
 condition lane pairs with the CFI-verified NEMU checkout, only the plain lane keeps
-the plain interpreter; the zicfilp-only conditions build the LP-enabled static musl
-corpus class, and the qemu one adds the LP-readiness probe) —
+the plain interpreter; the two musl-backed classes (both and zicfilp) stage against
+the env-owned musl-CFI tree, and the qemu zicfilp lane adds the LP-readiness probe) —
 and the two CheriBSD lanes,
 cheri_riscv64 and aarch64-morello. The benchmark itself lives
 in the `benchmark/` submodule, consumed read-only at the commit pinned in `env.sh`.
@@ -75,8 +77,8 @@ scripts/
                             composer)
   aarch64/                  prepare.sh / run.sh — the binfmt lane (+ pa/bti/mte variants)
   riscv64/                  OpenSBI firmware + kernel + busybox + rootfs image builders;
-                            run.sh; the LP class's musl-CFI staging (stage_musl_cfi.sh)
-                            and identity gate (assert_lp_class.sh)
+                            run.sh; the musl classes' CFI staging (stage_musl_cfi.sh)
+                            and identity gate (assert_class_identity.sh)
   riscv64_nemu/             prepare.sh / run.sh — the NEMU-venue lane around the absorbed
                             venue package venue/ (image builder, boot driver, guest
                             overlay, CFI DTS interposer)
@@ -106,13 +108,18 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   request composed from `QEMU_CPU_RISCV64_CFI_BASE` + `CFI_EXTENSIONS`; the venue's
   dtc interposer) — the plain lanes keep an advertisement-free platform, because an
   advertisement naming `zicfiss` in front of an interpreter without the `ssp` CSR is
-  a boot panic (measured 2026-11-17). The `zicfilp` condition builds the LP-enabled
-  class — a fully static musl corpus staged against the env-owned `build/musl-cfi/`
+  a boot panic (measured 2026-11-17). The `zicfiss` condition builds the armed
+  glibc class (dynamic; its `.init_array` entry arms the Zicfiss shadow stack); the
+  two musl-backed conditions (`zicfilp`, `both`) stage the fully static musl corpus
+  against the env-owned `build/musl-cfi/`
   tree (`scripts/riscv64/stage_musl_cfi.sh`: deploys verify its pinset contract, a
   standalone leg builds under `MUSL_CFI_BUILD_TIMEOUT`; identity gated by
-  `scripts/riscv64/assert_lp_class.sh`) — under a zicfilp-only advertisement and
-  raised guest memory (`QEMU_MEM_RISCV64_ZICFILP` on qemu; the venue interposer's
-  in-place memory-node patch), and the qemu lane plants the LP-readiness probe
+  `scripts/riscv64/assert_class_identity.sh` — `--expect-musl-lp` for the LP class,
+  `--expect-musl-both` for the both class, `--expect-glibc` for the armed glibc
+  class, per the condition) — under their condition's advertisement and raised
+  guest memory (`QEMU_MEM_RISCV64_MUSL_CFI` on qemu; the venue interposer's
+  in-place memory-node patch, gated on the musl-backed conditions), and the qemu
+  zicfilp lane plants the LP-readiness probe
   (`scripts/riscv64/guest/lpprobe.c`, verdict line in the stamp's `lpprobe.out`).
 - `ARCH` defaults to the host architecture. The host lanes' `run` does everything;
   riscv64 (every condition), riscv64-nemu (every condition) and the CHERI lanes are
@@ -142,10 +149,15 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   The host lanes build only their scheduler and compile the corpus on demand during
   the run. The riscv64-nemu lane stages through the same orchestrator and boots the
   image the absorbed venue package (`scripts/riscv64_nemu/venue/`) assembled; its
-  completeness gate compares against the staged verbatim registry. The zicfilp
-  conditions stage the LP-enabled class against the env-owned `build/musl-cfi/`
-  tree and gate its identity through `assert_lp_class.sh` (fully static,
-  zicfilp-tagged, lpad-present/sspush-free) on both venues' deploys.
+  completeness gate compares against the staged verbatim registry. The musl-backed
+  conditions (both and zicfilp) stage the static musl class against the env-owned
+  `build/musl-cfi/`
+  tree and gate its identity through `assert_class_identity.sh` (`--expect-musl-lp`:
+  fully static, zicfilp-tagged, lpad-present/sspush-free per unit; `--expect-musl-both`:
+  both ISA tags, the aggregated lpad/sspush/sspopchk census) on both venues' deploys,
+  and the zicfiss condition's deploy runs the `--expect-glibc` gate (dynamic
+  ld-linux, NEEDED present, zicfiss-tagged, the SS census) — the structural half of
+  the mislink guard.
 - The aarch64 lanes execute the host-built corpus through the kernel's binfmt handler
   under qemu-aarch64; `scripts/common/shim.sh` puts the lane-appropriate tool shim
   (notably the objdump the bench's opcode extraction calls) first on `PATH`.
@@ -159,17 +171,18 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   **advertise** exactly the condition's extension list (the qemu CPU request composed
   from `QEMU_CPU_RISCV64_CFI_BASE` + `CFI_EXTENSIONS`; the venue's `dtc-cfi.sh`
   interposer appends them to the generated DTS in its canonical zicfilp-first order —
-  and, gated on the condition being exactly zicfilp, rewrites the DTS memory node in
-  place for the LP rows' raised guest memory — and the image builder asserts the
-  compiled DTB carries exactly the condition's list and, off-LP, the unpatched
+  and, gated on the musl-backed conditions (both and zicfilp), rewrites the DTS memory node in
+  place for the raised guest memory — and the image builder asserts the
+  compiled DTB carries exactly the condition's list and, for plain and =zicfiss, the unpatched
   memory node; the plain lanes assert an advertisement-free DTB), OpenSBI v1.9
   advertises the SBI FWFT LANDING_PAD and
   SHADOW_STACK features, the kernel's `CONFIG_RISCV_USER_CFI` enables the per-thread
-  interface, and the corpus self-arms: the armed class's `.init_array` entry arms
-  the Zicfiss shadow stack (for `=both` that is the only runtime arm — the corpus
-  carries both MOP sets, the LPE wiring is the `=both` arc), and the LP class's
-  `CSB_CFI_SELF_ARM_LP` blob arms landing pads via the measured `PR_SET_CFI`
-  chain over the staged CFI-built static musl libc. Each link has a distinct failure
+  interface, and the corpus self-arms: the armed glibc class's `.init_array` entry
+  arms the Zicfiss shadow stack, and the musl both class's composed
+  `CSB_CFI_SELF_ARM_BOTH` blob arms the shadow stack and then landing pads via the
+  measured `PR_SET_CFI`
+  chain over the staged CFI-built static musl libc (the LP class's
+  `CSB_CFI_SELF_ARM_LP` blob arms landing pads alone). Each link has a distinct failure
   signature — a code-20 record means the self-arm failed, never a measurement. An
   advertisement naming `zicfiss` in front of an interpreter without the `ssp` CSR
   panics at boot (measured 2026-11-17), which is why the plain lanes keep an
@@ -184,9 +197,11 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
 - Provenance: every stamp's `versions.txt` is the host record (pins, dpkg versions,
   `uname`); on the riscv64 lane the guest-side truth is the guest's own
   `test/sys_info.txt`; the riscv64 family's stamps add the firmware identity, the
-  NEMU lanes add the interpreter's commit and binary sha256, and the LP condition
-  lanes add the staging fingerprint (`musl-cfi-pinset:` — its absence marks the
-  pre-2026-12-05 artifact-era LP stamps).
+  NEMU lanes add the interpreter's commit and binary sha256, and the musl-backed
+  condition lanes (both and zicfilp) add the staging fingerprint (`musl-cfi-pinset:` —
+  the =zicfiss glibc stamps correctly carry none, their corpora never seeing the
+  staging; on the LP class its absence marks the
+  pre-2026-12-05 artifact-era stamps).
 - Trust boundary: the corpus is adversarial by design. The host lanes run it unsandboxed
   with the invoking user's privileges — deliberately, and only on this workstation; the
   VM lanes are isolated by disposable `-snapshot` guests. The riscv64-nemu lane executes

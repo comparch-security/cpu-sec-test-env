@@ -31,13 +31,15 @@ set -euo pipefail
 # Lanes (env lane -> bench token, the spelling the registry's skip rows use):
 #   riscv64          ARCH=riscv64      token riscv64
 #   riscv64-nemu     ARCH=riscv64      token riscv64
-#   riscv64-cfi          ARCH=riscv64  token riscv64  (enable_riscv64_cfi;
-#                        the GCC 16 toolchain + the bench CFI build class - the
-#                        "both" condition)
-#   riscv64-nemu-cfi     ARCH=riscv64  token riscv64  (enable_riscv64_cfi)
-#   riscv64-cfi-zicfiss / riscv64-nemu-cfi-zicfiss
+#   riscv64-cfi / riscv64-nemu-cfi
 #                        ARCH=riscv64  token riscv64  (enable_riscv64_cfi=yes) -
-#                        the armed-class zicfiss-only condition
+#                        the =both condition: the GCC 16 toolchain + the musl
+#                        both-edges build class (both MOP sets over the shared
+#                        static musl-CFI staging)
+#   riscv64-cfi-zicfiss / riscv64-nemu-cfi-zicfiss
+#                        ARCH=riscv64  token riscv64  (enable_riscv64_cfi=zicfiss)
+#                        - the armed glibc class (the GCC 16 pin + the dynamic
+#                        CFI-instrumented glibc build class)
 #   riscv64-cfi-zicfilp / riscv64-nemu-cfi-zicfilp
 #                        ARCH=riscv64  token riscv64  (enable_riscv64_cfi=zicfilp)
 #                        - the LP class (the GCC 16 pin + the static musl-CFI
@@ -47,7 +49,8 @@ set -euo pipefail
 # --enable-flag is accepted only as exactly `enable_aarch64_morello` for the
 # aarch64-morello lane or `enable_riscv64_cfi` for a riscv64 condition
 # (zicfiss/both/zicfilp - every condition forwards the flag NAME; its value is
-# this script's, `yes` for the armed classes and `zicfilp` for the LP class).
+# this script's: `zicfiss` for the armed glibc class, `yes` for the musl
+# both-edges class and `zicfilp` for the musl LP class).
 # The flag rides the corpus invocation's ENVIRONMENT because the runner's child
 # makes take no command-line flags.
 
@@ -186,8 +189,10 @@ find_sdk_objdump() {  # bindir
 BENCH_ARCH=""
 TOKEN=""
 LANE_FLAG=""
-LANE_FLAG_VALUE=yes   # the class-flag VALUE: `yes` for the armed/plain classes,
-                      # `zicfilp` for the LP class (derived from the lane below)
+LANE_FLAG_VALUE=yes   # the class-flag VALUE: `yes` for the musl both-edges and
+                      # plain classes, `zicfiss` for the armed glibc class,
+                      # `zicfilp` for the musl LP class (derived from the lane
+                      # below)
 CXX=""
 ASM=""
 OBJDUMP=""
@@ -195,14 +200,18 @@ VER_CXX=""      # the bare compiler path, for the manifest's version line
 SHIM_PREFIX=""
 # The class-flag VALUE is derived from the ORIGINAL lane name, in a case on
 # $LANE, BEFORE the toolchain case below (which keys on TOOLCHAIN_LANE - the
-# zicfilp lanes normalize to the GCC 16 arm, so the original spelling is gone
-# there; an in-arm assignment would wrongly arm the zicfiss lanes).  The armed
-# classes keep the implicit `yes`.
+# condition lanes normalize to the GCC 16 arm, so the original spelling is gone
+# there; an in-arm assignment would wrongly arm the others).  Post-split the
+# bench maps `zicfiss` to the armed glibc class, `yes`/`both` to the musl
+# both-edges class and `zicfilp` to the musl LP class; only the plain lanes
+# keep the implicit `yes`.
 case "$LANE" in
+  *-zicfiss) LANE_FLAG_VALUE=zicfiss ;;
   *-zicfilp) LANE_FLAG_VALUE=zicfilp ;;
 esac
-# Every condition lane is a GCC 16 class: the zicfiss/both armed class builds
-# lpad/sspush (gcc-13 cannot), and the zicfilp LP class links a musl-CFI
+# Every condition lane is a GCC 16 class: the =zicfiss armed glibc class and
+# the =both musl both-edges class build lpad/sspush (gcc-13 cannot), and the
+# zicfilp LP class (and the =both corpus's shared staging) links a musl-CFI
 # libstdc++/libc built with -march=rv64gc_zicfilp -fcf-protection=branch, which
 # needs the GCC 16 compiler.  So they share the riscv64-cfi (GCC 16) arm; only
 # the plain lanes keep the apt gcc-13 pins.  Normalize the lane to its toolchain
@@ -333,10 +342,11 @@ rm -f "$SCRATCH"/lib/*/assembly.o "$SCRATCH"/lib/*/indepassembly*.o
 stale_obj="$(find "$SCRATCH/lib" -name '*.o' -print -quit)"
 [ -z "$stale_obj" ] || { di "inherited generated artifact $stale_obj survived the scratch tree's clean"; exit 1; }
 # The tar above carries the worktree's build/ tree (only .git, tmp, test and
-# trace-log are excluded), so an inherited build/musl-cfi - the LP class's
-# toolchain cache - is exactly the "inherited generated artifact" class this
-# purge exists for.  The LP corpus build must resolve MUSL_CFI_ROOT to the
-# ENV-owned staging (exported in [3/5]), never a scratch-tree residue.
+# trace-log are excluded), so an inherited build/musl-cfi - the musl-backed
+# classes' toolchain cache - is exactly the "inherited generated artifact" class
+# this purge exists for.  Every musl-backed corpus build must resolve
+# MUSL_CFI_ROOT to the ENV-owned staging (exported in [3/5]), never a
+# scratch-tree residue.
 rm -rf "$SCRATCH/build"
 [ ! -e "$SCRATCH/build" ] || { di "inherited generated artifact $SCRATCH/build survived the scratch tree's purge"; exit 1; }
 
@@ -362,16 +372,22 @@ esac
 # ARCH/CXX/ASM/OBJDUMP and the lane's enable flag ride the ENVIRONMENT (the
 # scheduler spawns its child makes without extra arguments); MAKEFLAGS/MFLAGS
 # are cleared so no ARCH from the deploy invocation leaks in.  The class flag's
-# VALUE is the lane's (armed -> yes, LP -> zicfilp), so the bench Makefile
-# selects the right class (the armed build class or the static musl-CFI LP
-# class).  The LP corpus's child makes resolve MUSL_CFI_ROOT - point it at the
-# env-owned staging, never the scratch-tree default (`build/musl-cfi` inside the
-# scratch tree, which the purge above removes).
+# VALUE is the lane's (zicfiss -> the armed glibc class, yes -> the musl
+# both-edges class, zicfilp -> the musl LP class), so the bench Makefile selects
+# the right class.  The musl-backed classes' child makes resolve MUSL_CFI_ROOT -
+# point it at the env-owned staging, never the scratch-tree default
+# (`build/musl-cfi` inside the scratch tree, which the purge above removes).
 echo "== stage_corpus ($LANE): corpus build (ARCH=$BENCH_ARCH) -> $LOG"
 cd "$SCRATCH"
 unset MAKEFLAGS MFLAGS ARCH
 export ARCH="$BENCH_ARCH" CXX ASM OBJDUMP
-if [ "$LANE_FLAG_VALUE" = zicfilp ]; then
+# The musl-backed classes (the =both musl both-edges class and the zicfilp LP
+# class) resolve MUSL_CFI_ROOT to the env-owned staging.  BOTH conjuncts are
+# load-bearing: the flag NAME keeps the plain lanes (empty LANE_FLAG) and the
+# CHERI lanes (other flag names, with the default value `yes`) out; the value
+# set keeps the =zicfiss armed glibc class out (it never touches the staging).
+if [ "$LANE_FLAG" = enable_riscv64_cfi ] &&
+   { [ "$LANE_FLAG_VALUE" = zicfilp ] || [ "$LANE_FLAG_VALUE" = yes ]; }; then
   export MUSL_CFI_ROOT="$ROOT/$BUILD_DIR/musl-cfi"
 fi
 if [ -n "$LANE_FLAG" ]; then export "$LANE_FLAG=$LANE_FLAG_VALUE"; fi
