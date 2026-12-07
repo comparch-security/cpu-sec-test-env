@@ -560,16 +560,21 @@
             legs carry the lane deploy timeout while the emulator and image builds
             carry the generous CHERI build timeout — an outer lane-deploy timeout
             would fire in the middle of a world build.
-            Grading (2026-11-25): the lane joins the pin-uniform comparison
-            through the gate's explicit <code>--lanes</code> argument. Its one
+            Grading (2026-11-25): the lane joined the then-pin-uniform
+            comparison through the gate's explicit <code>--lanes</code>
+            argument. Its stamps stay at <code>0eb79b6</code> — since the
+            2026-12-06 CFI split the bench-pin record is per class (see the
+            README <em>Pins</em> bench row's per-class grading record), and
+            this lane is untouched by the CFI-condition-scoped deltas. Its one
             tracked skip is <code>mss-write-by-stack-pointer</code> — the
             falsified <code>acc-get-frame-size</code> skip was retired at the
-            current bench pin, and the record now runs and publishes
+            lane's recorded pin (<code>0eb79b6</code>), and the record now runs and publishes
             <code>frame-size</code>, which un-hollows its consumer
             <code>cfi-return-without-call</code>: the case attacks with the real
             <code>-vframe-size</code> and lands in its declared bus-error
             family. The Oct-24-era <code>cfi-call-mid-func</code> = 50 delivery
-            defect is gone at the current pin — the delivery-block fix reaches
+            defect is gone at the lane's recorded pin
+            (<code>0eb79b6</code>) — the delivery-block fix reaches
             the CHERI port and the record now delivers clean.
         </p>
 
@@ -581,7 +586,11 @@
             <code>-kernel</code>. The machine is <code>virt</code> with GICv3; the
             corpus and results travel over the same two virtio-9p shares, driven
             by the same console driver.
-            Grading (2026-11-25): also gate-graded via <code>--lanes</code>. Its
+            Grading (2026-11-25): also gate-graded via
+            <code>--lanes</code> (stamps at <code>0eb79b6</code>, untouched
+            since the 2026-11-25 re-stamp — the per-class grading record lives
+            in the README
+            <em>Pins</em> bench row). Its
             one tracked skip is <code>cfi-call-mid-func</code> (the Morello build
             crashes the LLVM backend: <code>blockaddress</code> is only valid
             for the current function). The
@@ -607,7 +616,7 @@
         </p>
     </main>
     <footer>
-        <p>Last updated: 2026-12-05 — keep in sync with <code>env.sh</code> and
+        <p>Last updated: 2026-12-07 — keep in sync with <code>env.sh</code> and
             <code>scripts/</code>.</p>
     </footer>
 </body>

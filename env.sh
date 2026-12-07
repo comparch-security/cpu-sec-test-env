@@ -11,7 +11,21 @@
 # material ever go here.
 
 # ---- bench pin (submodule commit; prerequisite for the whole lane set) ----
-# b3ccaf1 is the armed-class split, "Split the armed CFI class: =zicfiss keeps
+# 2dbff87 is the =both class's registry declaration plus the Phase-3 plan
+# archive's measured retrospective, "Declare the =both class's measured surface
+# in the registry; annotate the Phase-3 plan archive with the measured
+# retrospective": the amendment set is exactly four expect-results 267 texts
+# (mss-write-spray-cross-page-in-heap and the mts trio -- mts-double-free,
+# mts-write-by-double-free-reallocate, mts-access-by-double-free-reallocate),
+# each reworded in place to name the armed both-extension class beside the LP
+# class -- the musl-allocator SIGSEGV the =both class delivers identically (the
+# twelve 30 texts were already generic over enable_riscv64_cfi).  The delta is
+# registry + plans only (configure.json, the two plan archives,
+# plans/content.json), so the four armed stamps recorded at b3ccaf1 re-grade at
+# this pin in the --registry-pin evidence mode (no lane runs), while the
+# plain/LP stamps stay recorded at 90ce6db -- refused at this pin by the
+# split's source delta.
+# Beneath it, b3ccaf1 is the armed-class split, "Split the armed CFI class: =zicfiss keeps
 # glibc, =both arms both edges": a NEW `=zicfiss` value keeps the pre-split
 # armed glibc branch verbatim (dynamic, -march=rv64gc_zicfilp_zicfiss
 # -fcf-protection=full -DCSB_CFI_SELF_ARM -fPIE -pie, the three conflict guards
@@ -170,7 +184,7 @@
 # (f4c916a), the scheduler's corpus mode (a09f570) and the opcode-extraction
 # fix (74195c4).  The tracked registry is never swapped, so the submodule stays
 # clean through a deploy and any dirt in it is a real edit.
-BENCH_COMMIT=b3ccaf1550e87f003a74c6ede26325caa9975b3c
+BENCH_COMMIT=2dbff870178ad38f30516fc64113dada10da994a
 
 # Every lane run's preflight: `git -C benchmark status --short` must be empty
 # (the deploy legs, the run legs and each lane's post-clean assert all read
