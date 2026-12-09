@@ -600,6 +600,7 @@ meta = {
                                  capture_output=True, text=True).stdout.strip(),
     "toolchain": subprocess.run([cxx, "--version"], capture_output=True, text=True).stdout.splitlines()[0].strip(),
     "fw_payload_bin": {"path": os.path.join(dest, "fw_payload.bin"), "sha256": sha(os.path.join(dest, "fw_payload.bin"))},
+    "kernel_image": {"path": os.path.join(dest, "kernel", "Image"), "sha256": sha(os.path.join(dest, "kernel", "Image"))},
     "rootfs_cpio": {"path": os.path.join(dest, "rootfs.cpio"), "sha256": sha(os.path.join(dest, "rootfs.cpio"))},
     "nemu_bin": {"path": nemu, "sha256": sha(nemu) if os.path.exists(nemu) else None},
     "pins": {

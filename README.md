@@ -379,7 +379,12 @@ SS census); the venue musl-backed deploy logs add the patched-memory DTB
 assert (1 GiB) while
 the plain and =zicfiss venue lanes assert the unpatched 128 MiB node. The
 musl-backed stamps also carry the staging fingerprint (`musl-cfi-pinset:` —
-the =zicfiss stamps none).
+the =zicfiss stamps none). Every riscv64-family stamp (both venues, every
+condition) also carries a `# kernel` section naming the guest-kernel Image path
+and its sha256 — on the qemu family the exact `-kernel` boot input, on the NEMU
+family the venue's padded working copy, mirror-verified against the deploy
+meta's `kernel_image` entry before the boot. Stamps predating 2026-12-09 carry
+no kernel section (the era mark).
 On the host lanes (x86_64 and the aarch64 family) the collector treats
 `results.json` and `results.dat` as required and parseable — absence, emptiness
 or malformed JSON fails the collection — and `variables.json` stays optional. On
@@ -555,8 +560,10 @@ corpus without adding isolation first.
   name; a run whose completeness gate fails publishes `boot.log` +
   `versions.txt` only, and a timeout publishes nothing.
 - **Stamps carry host-local absolute paths.** This lane's `versions.txt`
-  `nemu-bin:` line (the binary's `realpath`) and the copied metas'
-  `nemu_bin.path` / `image.path` name this workstation's directories — scrub a
+  `nemu-bin:` line (the binary's `realpath`), the copied metas'
+  `nemu_bin.path` / `image.path` / `kernel_image.path`, and the riscv64
+  family's `kernel:` line
+  name this workstation's directories — scrub a
   stamp before sharing it off the machine.
 - **This repository has no permanent test suite.** There is no test catalog and
   no CI gate: the lanes' verification lives in the machine-local plan scripts

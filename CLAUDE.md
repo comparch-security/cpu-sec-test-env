@@ -196,7 +196,9 @@ make ARCH=<lane> [enable_aarch64_<pa|bti|mte>=yes] [enable_riscv64_cfi=<zicfiss|
   otherwise executed by the next host lane through binfmt.
 - Provenance: every stamp's `versions.txt` is the host record (pins, dpkg versions,
   `uname`); on the riscv64 lane the guest-side truth is the guest's own
-  `test/sys_info.txt`; the riscv64 family's stamps add the firmware identity, the
+  `test/sys_info.txt`; the riscv64 family's stamps add the firmware identity and
+  the guest-kernel Image sha256 (the `# kernel` section, 2026-12-09 onward — the
+  qemu family's `-kernel` input, the NEMU venue's bundled padded Image), the
   NEMU lanes add the interpreter's commit and binary sha256, and the musl-backed
   condition lanes (both and zicfilp) add the staging fingerprint (`musl-cfi-pinset:` —
   the =zicfiss glibc stamps correctly carry none, their corpora never seeing the

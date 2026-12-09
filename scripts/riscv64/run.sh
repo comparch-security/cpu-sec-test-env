@@ -206,6 +206,22 @@ cleanup() {
           echo "qemu-sha256: unavailable (not a file: $QEMU_SYSTEM_RISCV64)"
         fi
       } >> "$DEST/versions.txt"
+      # The guest kernel Image is the third boot input beside the firmware and
+      # the emulator: hash the exact -kernel payload this run booted.  An
+      # empty hash means the file vanished or is unreadable: fail loud, no
+      # stamp (an empty-value line would publish provenance the run lacks).
+      kernel_sha=$(sha256sum "$IMAGE" 2>/dev/null | cut -d' ' -f1)
+      if [ -n "$kernel_sha" ]; then
+        {
+          echo "# kernel"
+          echo "kernel: $IMAGE"
+          echo "kernel-sha256: $kernel_sha"
+        } >> "$DEST/versions.txt"
+      else
+        echo "ERROR: cannot hash the kernel Image $IMAGE (missing or unreadable) - no versions.txt is published for this run" >&2
+        rm -f "$DEST/versions.txt"
+        [ "$rc" -ne 0 ] || rc=1
+      fi
     fi
     # Publication is the one irreversible act: a missing stamp must not leave
     # a silently incomplete "full" stamp behind an exit 0.

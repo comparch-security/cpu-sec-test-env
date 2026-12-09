@@ -240,7 +240,10 @@
             pin). The built binary's sha256 is recorded per stamp (the stamp's
             <code># emulator</code> section: path, <code>--version</code>
             line, <code>qemu-sha256:</code>) and compared run-to-run, never
-            pinned — build paths embed. The tarball is sha256-pinned in
+            pinned — build paths embed. The guest-kernel Image is recorded
+            beside it (the stamp's <code># kernel</code> section: the path and
+            <code>kernel-sha256:</code> of the exact <code>-kernel</code>
+            input; 2026-12-09 onward). The tarball is sha256-pinned in
             <code>env.sh</code>'s provenance comment and the dtc wrap is staged
             offline. <strong>virtfs/9p is a hard build requirement</strong>:
             both lanes' results ride a virtio-9p share with no fallback, and
@@ -459,7 +462,12 @@
             checkout's <code>HEAD</code> against <code>NEMU_COMMIT</code> — never
             the binary's provenance, which is recorded instead (path,
             <code>describe --always --dirty</code>, sha256) and compared
-            run-to-run. <code>NEMU_DIR</code>/<code>NEMU_BIN</code> are a
+            run-to-run. The bundled guest-kernel Image is recorded per stamp
+            too (the <code># kernel</code> section: the padded
+            <code>platform/kernel/Image</code> path and its
+            <code>kernel-sha256:</code>, mirror-verified against the deploy
+            meta's <code>kernel_image</code> entry before the boot;
+            2026-12-09 onward). <code>NEMU_DIR</code>/<code>NEMU_BIN</code> are a
             relative-default pair resolved against this repo's root. The deploy
             then runs the absorbed package's <code>build-image.sh</code>, which
             consumes the staged corpus and performs the steps the venue's old

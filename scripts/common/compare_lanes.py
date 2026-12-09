@@ -109,6 +109,13 @@ def sanitize(text):
     return "".join(ch for ch in text if ch == "\t" or (ch >= " " and ch != "\x7f"))
 
 
+def md_cell(text):
+    """Sanitize and markdown-escape a recorded string for a comparison.md cell."""
+    clean = sanitize(text).replace("|", "\\|")
+    fence = "`" * (max([0] + [len(run) for run in re.findall(r"`+", clean)]) + 1)
+    return "%s %s %s" % (fence, clean, fence)
+
+
 def main(argv=None):
     args = parse_args(argv)
     try:
@@ -257,7 +264,7 @@ def read_registry(pin):
         raise Refusal(
             "cannot read the registry at pin %s from the object store "
             "('git -C benchmark show %s:configure.json' rc=%d): %s"
-            % (pin, pin, proc.returncode, proc.stderr.strip()))
+            % (pin, pin, proc.returncode, sanitize(proc.stderr.strip())))
     try:
         registry = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
@@ -276,17 +283,19 @@ def registry_archive_path(path):
 def bench_delta(stamp_pin, registry_pin):
     """Classify the bench delta between a stamp's pin and the registry pin."""
     proc = subprocess.run(
-        ["git", "-C", os.path.join(ROOT, "benchmark"), "diff", "--name-only",
+        ["git", "-C", os.path.join(ROOT, "benchmark"), "diff", "--no-renames", "--name-only",
          stamp_pin, registry_pin],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     if proc.returncode != 0:
-        raise Refusal("cannot diff the bench pins %s..%s ('git -C benchmark diff "
-                      "--name-only' rc=%d): %s"
-                      % (stamp_pin, registry_pin, proc.returncode, proc.stderr.strip()))
-    paths = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-    outside = [path for path in paths if not registry_archive_path(path)]
-    return {"paths": paths, "outside": outside, "registry_only": not outside, "lanes": []}
+        raise Refusal("cannot diff the bench pins %s..%s "
+                      "('git -C benchmark diff --no-renames --name-only' rc=%d): %s"
+                      % (stamp_pin, registry_pin, proc.returncode, sanitize(proc.stderr.strip())))
+    raw_paths = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    outside = [path for path in raw_paths if not registry_archive_path(path)]
+    return {"paths": [sanitize(p) for p in raw_paths],
+            "outside": [sanitize(p) for p in outside],
+            "registry_only": not outside, "lanes": []}
 
 
 def stamp_dir_for(lane, overrides):
@@ -351,7 +360,7 @@ def load_stamp(lane, stamp_dir, pin, max_bytes, evidence):
             raise Refusal("%s: stamp pin %s != registry pin %s (mixed pin; the bench "
                           "delta to the registry pin touches %s, so it is not a "
                           "registry-only delta)"
-                          % (where, stamp_pin, pin, shown or "no path"))
+                          % (where, stamp_pin, pin, sanitize(shown) or "no path"))
         if lane not in delta["lanes"]:
             delta["lanes"].append(lane)
 
@@ -627,7 +636,7 @@ def render_markdown(report):
             lines.append("- `%s` -> `%s` (lanes: %s): %s"
                          % (delta["stamp_pin"], delta["registry_pin"],
                             ", ".join("`%s`" % lane for lane in delta["lanes"]),
-                            ", ".join("`%s`" % path for path in delta["paths"])
+                            ", ".join(md_cell(path) for path in delta["paths"])
                             or "no path changed"))
         lines.append("")
     lines.append("## Lanes")
@@ -643,7 +652,7 @@ def render_markdown(report):
             note = "absent (allowed)" if lane["allowed_absent"] else "absent"
             row = [lane["lane"], "-", note] + ["-"] * len(verdicts)
         else:
-            row = [lane["lane"], lane["stamp"], lane["run_status"]]
+            row = [md_cell(lane["lane"]), md_cell(lane["stamp"]), md_cell(lane["run_status"])]
             row += [str(lane["verdicts"].get(verdict, 0)) for verdict in verdicts]
         lines.append("| " + " | ".join(row) + " |")
     lines.append("")
@@ -665,7 +674,7 @@ def render_markdown(report):
             for lane in lanes:
                 code = row["codes"].get(lane)
                 cells.append("null" if code is None else str(code))
-            lines.append("| `%s` | %s |" % (row["record"], " | ".join(cells)))
+            lines.append("| %s | %s |" % (md_cell(row["record"]), " | ".join(cells)))
     lines.append("")
     if report["gate"]["findings"]:
         lines.append("## Gate findings")

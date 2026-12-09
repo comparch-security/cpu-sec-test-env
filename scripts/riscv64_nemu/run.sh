@@ -167,6 +167,15 @@ deploy_image_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]
   die "cannot read the deploy meta $OUT/meta.json - re-run make ARCH=$LANE deploy"
 [ "$live_image_sha" = "$deploy_image_sha" ] ||
   die "the image at $OUT/fw_payload.bin (sha256 $live_image_sha) does not match its deploy meta ($OUT/meta.json records ${deploy_image_sha:-nothing}) - re-run make ARCH=$LANE deploy"
+[ -f "$OUT/kernel/Image" ] ||
+  die "no kernel Image at $OUT/kernel/Image - run make ARCH=$LANE deploy first"
+live_kernel_sha=$(sha256sum "$OUT/kernel/Image" | cut -d' ' -f1)
+deploy_kernel_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("kernel_image",{}).get("sha256") or "")' "$OUT/meta.json") ||
+  die "cannot read the deploy meta $OUT/meta.json - re-run make ARCH=$LANE deploy"
+[ -n "$deploy_kernel_sha" ] ||
+  die "the deploy meta $OUT/meta.json records no kernel_image sha256 (pre-upgrade meta) - re-run make ARCH=$LANE deploy"
+[ "$live_kernel_sha" = "$deploy_kernel_sha" ] ||
+  die "the kernel Image at $OUT/kernel/Image (sha256 $live_kernel_sha) does not match its deploy meta (records $deploy_kernel_sha) - re-run make ARCH=$LANE deploy"
 export OUT
 # The venue re-sources env.sh; its := defaults preserve the exported pins, so
 # the boot uses exactly the interpreter this wrapper preflighted.
@@ -301,6 +310,23 @@ cleanup() {
         echo "nemu-describe: $(git -C "$NEMU_DIR" describe --always --dirty 2>/dev/null || echo unknown)"
         echo "nemu-sha256: $(sha256sum "$NEMU_BIN" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
       } >> "$DEST/versions.txt"
+      # The venue's working-copy Image is the post-pad file: build-image.sh
+      # pads $OUT/kernel/Image in place at [8/8] and bundles the padded bytes
+      # into fw_payload.bin; the run preflight verified it against the deploy
+      # meta's kernel_image entry, so this hash is exactly the kernel the
+      # image carries.
+      kernel_sha=$(sha256sum "$OUT/kernel/Image" 2>/dev/null | cut -d' ' -f1)
+      if [ -n "$kernel_sha" ]; then
+        {
+          echo "# kernel"
+          echo "kernel: $OUT/kernel/Image"
+          echo "kernel-sha256: $kernel_sha"
+        } >> "$DEST/versions.txt"
+      else
+        echo "ERROR: cannot hash the kernel Image $OUT/kernel/Image (missing or unreadable) - no versions.txt is published for this run" >&2
+        rm -f "$DEST/versions.txt"
+        [ "$rc" -ne 0 ] || rc=1
+      fi
     fi
     # Publication is the one irreversible act: a failed copy or stamp write
     # must not leave a silently incomplete "full" stamp behind an exit 0.
