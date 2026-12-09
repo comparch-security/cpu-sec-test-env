@@ -206,7 +206,7 @@ BENCH_COMMIT=2dbff870178ad38f30516fc64113dada10da994a
 # and is disclosed by the `-dirty` marker in the stamp's `# nemu` section.
 : "${NEMU_DIR:=../NEMU}"
 : "${NEMU_BIN:=$NEMU_DIR/build/riscv64-nemu-interpreter}"
-NEMU_COMMIT=ae1ec3cd869b9c5e1783af691538d5c26f37ee55
+NEMU_COMMIT=6e95564128c3728b551f648a776b12c0c2dd8fb5
 
 # The guest image's upstream inputs, driven by the absorbed venue package
 # (scripts/riscv64_nemu/venue/build-image.sh): workload-builder's assembler
@@ -225,18 +225,24 @@ NEMU_LCA_COMMIT=5169da768d18f4682a489eaabe7c071df6d6ef88
 NEMU_LCA_URL=https://github.com/openxiangshan/LibCheckpointAlpha
 
 # ---- CFI variant NEMU pins (the riscv64-nemu-cfi lane only) ----
-# The workspace's CFI-verified checkout: NEMU master pinned at ae1ec3cd plus
-# PR #1211 (branch cfi-merge), validated corner-for-corner by the four CFI
-# cycles.  Overridable as one pair like NEMU_DIR/NEMU_BIN, and resolved
-# against the repository root by the lane scripts.  The binary's sha256 is a
-# hard pin here (unlike the plain lane's run-to-run record): an interpreter
-# that is not the CFI-verified build must not publish an armed stamp, and a
-# HEAD check alone says nothing about the binary.  The plain riscv64-nemu
-# lane's NEMU_* trio above is untouched.
+# The workspace's CFI-verified checkout.  Since 2026-12-09 both venue pins
+# sit at ONE upstream source commit: the merge that landed PR #1211
+# (Zicfiss; Zicfilp was already upstream), so NEMU_COMMIT above and
+# NEMU_CFI_COMMIT below name the same tree, and the plain/CFI split is per
+# defconfig build: riscv64-xs_defconfig from NEMU_DIR for the plain lane,
+# riscv64-xs-cfi_defconfig from NEMU_CFI_DIR for every condition lane
+# (corner-for-corner validation: the four CFI cycles, plus the 2026-12-09
+# probe gate at the merge).  Overridable as one pair like NEMU_DIR/NEMU_BIN,
+# and resolved against the repository root by the lane scripts.  The
+# binary's sha256 is a hard pin here (unlike the plain lane's run-to-run
+# record): an interpreter that is not the CFI-verified build must not
+# publish an armed stamp, and a HEAD check alone says nothing about the
+# binary - with one source tree behind both pins, the defconfig is what
+# makes the CFI build.
 : "${NEMU_CFI_DIR:=../NEMU-cfi}"
 : "${NEMU_CFI_BIN:=$NEMU_CFI_DIR/build/riscv64-nemu-interpreter}"
-NEMU_CFI_COMMIT=668eb688a7478fa8863220d8f81033ed786f6bb9
-NEMU_CFI_BIN_SHA256=87091a763f1341b55cdaa7dfadc58efb97489d0d7f64092702ade5af6f747492
+NEMU_CFI_COMMIT=6e95564128c3728b551f648a776b12c0c2dd8fb5
+NEMU_CFI_BIN_SHA256=d2517fbb47584320bf5397db8f6e5ba10dc24c8058b3de77637fc71e7ef64a13
 
 # ---- cross toolchains (Ubuntu gcc-13 cross packages) ----
 RISCV64_CXX=riscv64-linux-gnu-g++-13

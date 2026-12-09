@@ -321,13 +321,17 @@
             condition boots the CFI-verified <code>../NEMU-cfi</code> checkout
             (<code>NEMU_CFI_DIR</code>/<code>NEMU_CFI_BIN</code>, commit <em>and</em>
             binary sha256 pinned — an interpreter that is not the verified build
-            must not publish an enforcement stamp). Only this interpreter
-            <em>enforces</em> Zicfilp: the plain pinned <code>../NEMU</code>
-            carries the implementation compiled out (<code>lpad</code> decodes as
-            a no-op under its defconfig), so the pre-LP pairing that gave the
-            zicfilp condition the plain interpreter (boot-safe, measured
-            2026-11-27 on a plain corpus) was re-keyed with the LP class
-            (2026-11-29).</li>
+            must not publish an enforcement stamp). Since 2026-12-09 both venue
+            pins sit at ONE upstream source commit — the merge that landed PR
+            #1211 — and the plain/CFI split is per defconfig build
+            (<code>riscv64-xs-cfi_defconfig</code> for the CFI conditions,
+            <code>riscv64-xs_defconfig</code> for the plain lane): only the
+            CFI-defconfig interpreter <em>enforces</em> Zicfilp — the plain
+            pinned <code>../NEMU</code> carries the implementation compiled out
+            (<code>lpad</code> decodes as a no-op under its defconfig), so the
+            pre-LP pairing that gave the zicfilp condition the plain
+            interpreter (boot-safe, measured 2026-11-27 on a plain corpus) was
+            re-keyed with the LP class (2026-11-29).</li>
         </ul>
         <p>
             <strong>The advertisement is deliberately scoped to the conditions that
@@ -514,11 +518,16 @@
             <code>../NEMU-cfi</code> checkout
             (<code>NEMU_CFI_DIR</code>/<code>NEMU_CFI_BIN</code>, commit <em>and</em>
             binary sha256 pinned): only an enforcing interpreter can deliver the
-            conditions' landing-pad and shadow-stack faults (the plain pinned
-            <code>../NEMU</code> compiles Zicfilp out — <code>lpad</code> decodes
-            as a no-op under its defconfig — so the pre-LP pairing that gave the
-            zicfilp condition the plain interpreter was re-keyed with the LP
-            class); the corpus class and its toolchain —
+            conditions' landing-pad and shadow-stack faults (since 2026-12-09
+            both venue pins sit at one upstream source commit — the merge that
+            landed PR #1211 — with the split per defconfig build: the CFI
+            conditions build <code>riscv64-xs-cfi_defconfig</code> from
+            <code>../NEMU-cfi</code>, the plain lane builds
+            <code>riscv64-xs_defconfig</code> from <code>../NEMU</code>, which
+            compiles Zicfilp out — <code>lpad</code> decodes as a no-op under
+            its defconfig — so the pre-LP pairing that gave the zicfilp
+            condition the plain interpreter was re-keyed with the LP class);
+            the corpus class and its toolchain —
             <code>prepare.sh</code> derives <code>CORPUS_TOOLCHAIN</code> from the
             condition (gcc16 for every condition, gcc13 for the plain lane) and
             exports it; <code>build-image.sh</code>
@@ -624,7 +633,7 @@
         </p>
     </main>
     <footer>
-        <p>Last updated: 2026-12-07 — keep in sync with <code>env.sh</code> and
+        <p>Last updated: 2026-12-09 — keep in sync with <code>env.sh</code> and
             <code>scripts/</code>.</p>
     </footer>
 </body>
