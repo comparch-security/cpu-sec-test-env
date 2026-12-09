@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-12-05">
+    <meta name="last-modified" content="2026-12-09">
     <title>Lanes | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -577,12 +577,13 @@
             legs carry the lane deploy timeout while the emulator and image builds
             carry the generous CHERI build timeout — an outer lane-deploy timeout
             would fire in the middle of a world build.
-            Grading (2026-11-25): the lane joined the then-pin-uniform
-            comparison through the gate's explicit <code>--lanes</code>
-            argument. Its stamps stay at <code>0eb79b6</code> — since the
-            2026-12-06 CFI split the bench-pin record is per class (see the
-            README <em>Pins</em> bench row's per-class grading record), and
-            this lane is untouched by the CFI-condition-scoped deltas. Its one
+            Grading (2026-12-09): the lane joined the pin-uniform sweep
+            through the gate's explicit <code>--lanes</code> argument — the
+            2026-12-09 corpus-units sweep re-stamped it at
+            <code>615f653</code> with the rest (see the README
+            <em>Pins</em> bench row's lead paragraph); the earlier retention
+            (stamps at <code>0eb79b6</code> through the
+            CFI-condition-scoped deltas) is dated history. Its one
             tracked skip is <code>mss-write-by-stack-pointer</code> — the
             falsified <code>acc-get-frame-size</code> skip was retired at the
             lane's recorded pin (<code>0eb79b6</code>), and the record now runs and publishes
@@ -603,11 +604,18 @@
             <code>-kernel</code>. The machine is <code>virt</code> with GICv3; the
             corpus and results travel over the same two virtio-9p shares, driven
             by the same console driver.
-            Grading (2026-11-25): also gate-graded via
-            <code>--lanes</code> (stamps at <code>0eb79b6</code>, untouched
-            since the 2026-11-25 re-stamp — the per-class grading record lives
-            in the README
-            <em>Pins</em> bench row). Its
+            Grading (2026-12-09): gate-graded via
+            <code>--lanes</code> at the sweep pin — the 2026-12-09
+            corpus-units sweep re-stamped this lane at <code>615f653</code>
+            with the rest (the earlier retention — stamps at
+            <code>0eb79b6</code> from the 2026-11-25 re-stamp until the sweep
+            — is dated history; the pins-uniform record lives in the README
+            <em>Pins</em> bench row's lead paragraph). The sweep's measurement
+            on this lane: the two exec-page-gadget records deliver the
+            registry-declared staging-denial code 5 — Morello purecap W^X
+            denies the RW→RX staging <code>mprotect</code> — adjudicated
+            2026-12-09 as the anticipated per-platform measurement (B2
+            declares it; the stamp stands). Its
             one tracked skip is <code>cfi-call-mid-func</code> (the Morello build
             crashes the LLVM backend: <code>blockaddress</code> is only valid
             for the current function). The

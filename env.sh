@@ -11,6 +11,14 @@
 # material ever go here.
 
 # ---- bench pin (submodule commit; prerequisite for the whole lane set) ----
+# 615f653 is the corpus-units commit, "Add the exec-page-gadget and C++
+# exception-unwinding corpus units": cfi/exec-page-gadget.cpp (an indirect
+# call/jump into an exec page -- the one shape reaching the Zicfilp
+# landing-pad check) and cfi/cxx-exception-unwind.cpp add five
+# measure-then-declare records (case-local 4/5 keep a W^X denial visible per
+# lane; class predictions stay comments).  lib/include/exec_page.hpp is a link
+# input every test pulls through the wildcard header set, so the delta is
+# registry + units and the consuming env cycle canaries an armed lane first.
 # 2dbff87 is the =both class's registry declaration plus the Phase-3 plan
 # archive's measured retrospective, "Declare the =both class's measured surface
 # in the registry; annotate the Phase-3 plan archive with the measured
@@ -184,7 +192,7 @@
 # (f4c916a), the scheduler's corpus mode (a09f570) and the opcode-extraction
 # fix (74195c4).  The tracked registry is never swapped, so the submodule stays
 # clean through a deploy and any dirt in it is a real edit.
-BENCH_COMMIT=2dbff870178ad38f30516fc64113dada10da994a
+BENCH_COMMIT=615f65305b5285857982158de844d0b3de7fae0e
 
 # Every lane run's preflight: `git -C benchmark status --short` must be empty
 # (the deploy legs, the run legs and each lane's post-clean assert all read
