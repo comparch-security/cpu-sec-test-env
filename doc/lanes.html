@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="last-modified" content="2026-12-09">
+    <meta name="last-modified" content="2026-12-10">
     <title>Lanes | cpu-sec-test-env</title>
     <link rel="stylesheet" href="style.css">
 </head>
@@ -581,7 +581,7 @@
             through the gate's explicit <code>--lanes</code> argument — the
             2026-12-09 corpus-units sweep re-stamped it at
             <code>615f653</code> with the rest (see the README
-            <em>Pins</em> bench row's lead paragraph); the earlier retention
+            <em>Pins</em> bench row's <code>615f653</code> paragraph); the earlier retention
             (stamps at <code>0eb79b6</code> through the
             CFI-condition-scoped deltas) is dated history. Its one
             tracked skip is <code>mss-write-by-stack-pointer</code> — the
@@ -593,7 +593,11 @@
             family. The Oct-24-era <code>cfi-call-mid-func</code> = 50 delivery
             defect is gone at the lane's recorded pin
             (<code>0eb79b6</code>) — the delivery-block fix reaches
-            the CHERI port and the record now delivers clean.
+            the CHERI port and the record now delivers clean. The
+            2026-12-10 measured-declarations pin (<code>21aaef4</code>)
+            re-graded this stamp in the registry-only-delta evidence mode —
+            no re-stamp; the gate is green with every record clean,
+            declared, or a declared build skip.
         </p>
 
         <h2>aarch64-morello</h2>
@@ -610,7 +614,7 @@
             with the rest (the earlier retention — stamps at
             <code>0eb79b6</code> from the 2026-11-25 re-stamp until the sweep
             — is dated history; the pins-uniform record lives in the README
-            <em>Pins</em> bench row's lead paragraph). The sweep's measurement
+            <em>Pins</em> bench row's <code>615f653</code> paragraph). The sweep's measurement
             on this lane: the two exec-page-gadget records deliver the
             registry-declared staging-denial code 5 — Morello purecap W^X
             denies the RW→RX staging <code>mprotect</code> — adjudicated
@@ -627,7 +631,11 @@
             rather than a CFI delivery, and the row grades in the declared
             column (the 2026-11-26 evidence-mode re-grade, zero findings);
             code-identity movers on this lane stay
-            within all-declared record sets.
+            within all-declared record sets. The
+            2026-12-10 measured-declarations pin (<code>21aaef4</code>)
+            re-graded this stamp in the registry-only-delta evidence mode —
+            no re-stamp; the gate is green with every record clean,
+            declared, or a declared build skip.
         </p>
 
         <h2>Do not simplify</h2>
@@ -641,7 +649,7 @@
         </p>
     </main>
     <footer>
-        <p>Last updated: 2026-12-09 — keep in sync with <code>env.sh</code> and
+        <p>Last updated: 2026-12-10 — keep in sync with <code>env.sh</code> and
             <code>scripts/</code>.</p>
     </footer>
 </body>

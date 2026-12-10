@@ -11,6 +11,15 @@
 # material ever go here.
 
 # ---- bench pin (submodule commit; prerequisite for the whole lane set) ----
+# 21aaef4 is the measured-declarations commit, "Declare the measured CFI
+# outcomes of the exec-page and unwinding records": the five corpus-unit
+# records gain the measured expect-results (31, the genuine FCFI catch, and
+# 262, cheri_riscv64's raw signal-6 death, on the exec-page records; 30, the
+# armed-SSE unwinding rejection, and 99, the aarch64-mte HWASan abort, on the
+# unwinding records; the falsified 19 prediction annotated).  Registry +
+# plans only (configure.json, the two plan archives, plans/content.json), so
+# the fifteen stamps recorded at 615f653 re-grade at this pin in the
+# --registry-pin evidence mode (no lane runs).
 # 615f653 is the corpus-units commit, "Add the exec-page-gadget and C++
 # exception-unwinding corpus units": cfi/exec-page-gadget.cpp (an indirect
 # call/jump into an exec page -- the one shape reaching the Zicfilp
@@ -192,7 +201,7 @@
 # (f4c916a), the scheduler's corpus mode (a09f570) and the opcode-extraction
 # fix (74195c4).  The tracked registry is never swapped, so the submodule stays
 # clean through a deploy and any dirt in it is a real edit.
-BENCH_COMMIT=615f65305b5285857982158de844d0b3de7fae0e
+BENCH_COMMIT=21aaef4cd1a2c67e910a62fae6de175c444fa279
 
 # Every lane run's preflight: `git -C benchmark status --short` must be empty
 # (the deploy legs, the run legs and each lane's post-clean assert all read
